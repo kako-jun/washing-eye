@@ -479,6 +479,45 @@ describe('createImportedBody とフォールバック', () => {
   }, 30000);
 });
 
+describe('createImportedBody の失敗経路での資源解放', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** GLB の JSON チャンク内の名前を同長の別名に書き換えた応答（長さが変わらないので構造は壊れない） */
+  function renamedGlbResponse(from: string, to: string): Response {
+    const buf = readFileSync(GLB_PATH);
+    const idx = buf.indexOf(from);
+    if (idx < 0) throw new Error(`GLB 内に ${from} が見つからない`);
+    buf.write(to, idx, 'ascii');
+    return new Response(new Uint8Array(buf), { status: 200 });
+  }
+
+  it('体のメッシュが見つからない（dress が null）場合、モデル本体のジオメトリとマテリアルを解放して null を返す', async () => {
+    stubFetch(async () => renamedGlbResponse('SuperHero_Male', 'SuperHero_MalX'));
+    const geoDispose = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    const matDispose = vi.spyOn(THREE.Material.prototype, 'dispose');
+    await expect(
+      createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb'),
+    ).resolves.toBeNull();
+    expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
+    expect(matDispose.mock.calls.length).toBeGreaterThan(0);
+  }, 30000);
+
+  it('必要な骨が無い（pose が null）場合も、モデル本体のジオメトリと元のマテリアルを解放して null を返す', async () => {
+    stubFetch(async () => renamedGlbResponse('thigh_l', 'thigh_X'));
+    const geoDispose = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    const matDispose = vi.spyOn(THREE.Material.prototype, 'dispose');
+    await expect(
+      createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb'),
+    ).resolves.toBeNull();
+    expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
+    // 着せ替えた肌・輪郭（dressed.dispose）に加え、元のマテリアルも解放される
+    expect(matDispose.mock.calls.length).toBeGreaterThan(2);
+  }, 30000);
+});
+
 describe('手続き体へのレイキャスト（モデル採用後の当たり判定）', () => {
   it('見た目を消した（visible=false）手続き体でも surfaces へのレイキャストは従来通り当たる', () => {
     const body = createBody(DEFAULT_BODY);

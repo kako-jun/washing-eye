@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // @ts-expect-error テスト専用にモデルファイルを直読みする
 import { readFileSync } from 'node:fs';
+// @ts-expect-error テスト専用に未処理 reject の検知で使う
+import process from 'node:process';
 // @ts-expect-error 同上
 import { resolve } from 'node:path';
 import * as THREE from 'three';
@@ -10,7 +12,25 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
  * main.ts の「持ち込みモデルが読み込めたら見た目を差し替える」配線だけを確かめる。
  * 描画まわり（stage／鏡／湯気など）は代わりにし、体と持ち込みモデルの読み込みは本物を使う。
  */
-const hoisted = vi.hoisted(() => ({ scene: null as THREE.Scene | null }));
+const hoisted = vi.hoisted(() => ({
+  scene: null as THREE.Scene | null,
+  rejectImported: false,
+}));
+
+// 持ち込みモデルは本物を使うが、reject 経路のテストのために「想定外の例外で reject する」
+// 切り替えだけ差し込めるようにする（通常時は本物へそのまま委譲する）
+vi.mock('./body/importedBody', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./body/importedBody')>();
+  return {
+    ...actual,
+    createImportedBody: (
+      ...args: Parameters<typeof actual.createImportedBody>
+    ): Promise<import('./body/importedBody').ImportedBody | null> =>
+      hoisted.rejectImported
+        ? Promise.reject(new Error('想定外の失敗（テスト用）'))
+        : actual.createImportedBody(...args),
+  };
+});
 
 vi.mock('./scene/stage', async () => {
   const T = await import('three');
@@ -225,5 +245,41 @@ describe('main.ts のモデル差し替え', () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(scene.children.filter((o) => o.name === 'imported-body')).toHaveLength(1);
     bodyGroup!.traverse((o) => expect(o.visible).toBe(false));
+  }, 30000);
+});
+
+describe('main.ts のモデル差し替え（reject 経路）', () => {
+  it('createImportedBody が reject しても、手続き体の見た目のまま画面が残る（.catch が受けている）', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      hoisted.rejectImported = true;
+      hoisted.scene = null;
+      document.body.innerHTML = '<canvas id="view"></canvas><div id="ui"></div>';
+      vi.resetModules();
+      await import('./main');
+      // 差し替えの Promise が settle するまで待つ
+      await new Promise((r) => setTimeout(r, 300));
+      const scene = hoisted.scene!;
+      expect(scene).not.toBeNull();
+      // モデルは入らず、手続き体は見えたまま
+      expect(scene.children.some((o) => o.name === 'imported-body')).toBe(false);
+      const bodyGroup = scene.children.find((o) => o.name === 'body');
+      expect(bodyGroup).toBeDefined();
+      let sawAny = false;
+      bodyGroup!.traverse((o) => {
+        sawAny = true;
+        expect(o.visible).toBe(true);
+      });
+      expect(sawAny).toBe(true);
+      // .catch が消えると reject が未処理になるので、ここで検知できる
+      expect(unhandled).toEqual([]);
+    } finally {
+      hoisted.rejectImported = false;
+      process.off('unhandledRejection', onUnhandled);
+    }
   }, 30000);
 });

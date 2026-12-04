@@ -228,8 +228,49 @@ export function dressImportedModel(
 }
 
 /**
+ * 読み込んだモデル本体が持つ資源（ジオメトリ・元のマテリアルとそのテクスチャ・骨格）の控え。
+ * 着せ替え（dressImportedModel）で差し替えたマテリアルは含まないので、
+ * 失敗経路でこれを解放しても dressed.dispose() と二重解放にならない。
+ */
+function collectModelResources(model: THREE.Object3D) {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  const skeletons = new Set<THREE.Skeleton>();
+  model.traverse((o) => {
+    const mesh = o as THREE.SkinnedMesh;
+    if (!mesh.isMesh && !mesh.isSkinnedMesh) return;
+    if (mesh.geometry) geometries.add(mesh.geometry);
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      materials.add(mat);
+      for (const value of Object.values(mat)) {
+        if ((value as THREE.Texture | null)?.isTexture) textures.add(value as THREE.Texture);
+      }
+    }
+    if (mesh.isSkinnedMesh && mesh.skeleton) skeletons.add(mesh.skeleton);
+  });
+  return {
+    /** skipSkeleton は dressed.dispose() が解放済みの骨格（二重解放を避ける） */
+    dispose(skipSkeleton?: THREE.Skeleton) {
+      geometries.forEach((g) => g.dispose());
+      textures.forEach((t) => t.dispose());
+      materials.forEach((m) => m.dispose());
+      skeletons.forEach((s) => {
+        if (s !== skipSkeleton) s.dispose();
+      });
+    },
+  };
+}
+
+/**
  * 持ち込みモデルを読み込み、ゲームの肌マテリアル（トゥーン＋輪郭線）を着せて姿勢を付ける。
- * 読み込みや骨の確認に失敗したら null を返し、呼び出し側は手続き体のまま続ける。
+ * 想定内の失敗（読み込みの失敗・体のメッシュが無い・必要な骨が無い）では null を返し、
+ * 呼び出し側は手続き体のまま続ける。
+ * それ以外の想定外の例外は reject として伝播させる（バグを「読み込めなかった」で
+ * 覆い隠さないため）。呼び出し側（main.ts）は .catch で受け、手続き体のまま続ける。
+ * 失敗経路では、読み込んだモデル本体の資源も解放してから返す／投げる。
  */
 export async function createImportedBody(
   params: BodyParams,
@@ -242,24 +283,43 @@ export async function createImportedBody(
     return null;
   }
 
-  const dressed = dressImportedModel(model, params);
-  if (!dressed) return null;
-  const group = poseSeatedBody(model, params);
-  if (!group) {
-    dressed.dispose();
-    return null;
-  }
-
-  return {
-    group,
-    dispose() {
-      const geometries = new Set<THREE.BufferGeometry>();
-      group.traverse((o) => {
-        const mesh = o as THREE.Mesh;
-        if (mesh.isMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh) geometries.add(mesh.geometry);
-      });
-      geometries.forEach((g) => g.dispose());
+  const resources = collectModelResources(model);
+  let dressed: ReturnType<typeof dressImportedModel> = null;
+  try {
+    dressed = dressImportedModel(model, params);
+    if (!dressed) {
+      resources.dispose();
+      return null;
+    }
+    const group = poseSeatedBody(model, params);
+    if (!group) {
       dressed.dispose();
-    },
-  };
+      resources.dispose(dressed.body.skeleton ?? undefined);
+      return null;
+    }
+    const dressedBody = dressed;
+
+    const result: ImportedBody = {
+      group,
+      dispose() {
+        const geometries = new Set<THREE.BufferGeometry>();
+        group.traverse((o) => {
+          const mesh = o as THREE.Mesh;
+          if (mesh.isMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh) geometries.add(mesh.geometry);
+        });
+        geometries.forEach((g) => g.dispose());
+        dressedBody.dispose();
+      },
+    };
+    return result;
+  } catch (e) {
+    // 想定外の例外でも読み込んだ資源は残さない。着せ替え済みならそちらも解放する
+    if (dressed) {
+      dressed.dispose();
+      resources.dispose(dressed.body.skeleton ?? undefined);
+    } else {
+      resources.dispose();
+    }
+    throw e;
+  }
 }
