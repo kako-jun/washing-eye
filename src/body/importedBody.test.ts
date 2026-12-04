@@ -3,11 +3,17 @@ import * as THREE from 'three';
 import { readFileSync } from 'node:fs';
 // @ts-expect-error 同上
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { dressImportedModel, poseSeatedBody } from './importedBody';
-import { bodyJoints } from './createBody';
-import { DEFAULT_BODY } from './params';
+import {
+  aimBoneAt,
+  createImportedBody,
+  dressImportedModel,
+  poseSeatedBody,
+  rotateBoneAroundWorldAxis,
+} from './importedBody';
+import { bodyJoints, createBody } from './createBody';
+import { DEFAULT_BODY, type BodyParams } from './params';
 
 const GLB_PATH = fileURLToPath(new URL('../../public/models/superhero-male.glb', import.meta.url));
 
@@ -76,6 +82,192 @@ describe('持ち込みモデルのポーズ付け', () => {
   });
 });
 
+describe('持ち込みモデルのポーズ付け（右側と異常系）', () => {
+  it('右側の膝・足首・手首も joints（side=+1）の近くに来る', async () => {
+    const model = await loadModelScene();
+    const group = poseSeatedBody(model, DEFAULT_BODY);
+    expect(group).not.toBeNull();
+    group!.updateMatrixWorld(true);
+    const joints = bodyJoints(DEFAULT_BODY, 1);
+    expect(pos(group!, 'calf_r').distanceTo(joints.knee)).toBeLessThan(0.08);
+    expect(pos(group!, 'foot_r').distanceTo(joints.ankle)).toBeLessThan(0.08);
+    expect(pos(group!, 'hand_r').distanceTo(joints.wrist)).toBeLessThan(0.12);
+  }, 30000);
+
+  const REQUIRED_BONES = [
+    'pelvis', 'spine_01', 'Head',
+    'thigh_l', 'calf_l', 'foot_l', 'ball_l', 'thigh_r', 'calf_r', 'foot_r', 'ball_r',
+    'upperarm_l', 'lowerarm_l', 'hand_l', 'upperarm_r', 'lowerarm_r', 'hand_r',
+    'middle_01_l', 'middle_01_r',
+  ];
+  for (const name of REQUIRED_BONES) {
+    it(`必須骨 ${name} が欠けたら null を返す`, async () => {
+      const model = await loadModelScene();
+      const target = bone(model, name);
+      target.parent?.remove(target);
+      expect(poseSeatedBody(model, DEFAULT_BODY)).toBeNull();
+    }, 30000);
+  }
+
+  it('neck_01 だけ欠けたモデルでは、例外でなく null が返る', async () => {
+    const model = await loadModelScene();
+    const neck = bone(model, 'neck_01');
+    const parent = neck.parent!;
+    // neck_01 の子（Head など）を親へ付け替え、必須骨は全て残したまま neck_01 だけを取り除く
+    while (neck.children.length > 0) parent.add(neck.children[0]);
+    parent.remove(neck);
+    expect(poseSeatedBody(model, DEFAULT_BODY)).toBeNull();
+  }, 30000);
+
+  it('潰した頭は首の付け根の内側にあり、首より上には残らない', async () => {
+    const model = await loadModelScene();
+    const group = poseSeatedBody(model, DEFAULT_BODY);
+    expect(group).not.toBeNull();
+    group!.updateMatrixWorld(true);
+    const headPos = pos(group!, 'Head');
+    const neckPos = pos(group!, 'neck_01');
+    expect(headPos.distanceTo(neckPos)).toBeLessThan(0.06);
+    expect(headPos.y).toBeLessThan(neckPos.y);
+  }, 30000);
+
+  it('同じモデルにポーズを 2 回かけても、関節位置が発散・累積回転しない', async () => {
+    const onceModel = await loadModelScene();
+    const once = poseSeatedBody(onceModel, DEFAULT_BODY)!;
+    once.updateMatrixWorld(true);
+    const twiceModel = await loadModelScene();
+    poseSeatedBody(twiceModel, DEFAULT_BODY);
+    const twice = poseSeatedBody(twiceModel, DEFAULT_BODY)!;
+    twice.updateMatrixWorld(true);
+    for (const name of ['calf_l', 'foot_l', 'hand_l']) {
+      expect(pos(twice, name).distanceTo(pos(once, name))).toBeLessThan(0.01);
+    }
+  }, 30000);
+});
+
+/**
+ * 骨格だけの合成モデル。太ももの長さを厳密に作れるので、退化ガードの境界確認に使う。
+ * pelvis は原点に置き（y=0）、太ももは真下へ伸ばす。
+ */
+function syntheticModel(thighLen: number): THREE.Object3D {
+  const root = new THREE.Group();
+  const mk = (
+    name: string,
+    parent: THREE.Object3D,
+    x = 0,
+    y = 0,
+    z = 0,
+  ): THREE.Bone => {
+    const b = new THREE.Bone();
+    b.name = name;
+    b.position.set(x, y, z);
+    parent.add(b);
+    return b;
+  };
+  const pelvis = mk('pelvis', root, 0, 0, 0);
+  const spine = mk('spine_01', pelvis, 0, 0.2, 0);
+  const neck = mk('neck_01', spine, 0, 0.4, 0);
+  mk('Head', neck, 0, 0.15, 0);
+  for (const s of ['l', 'r'] as const) {
+    const thigh = mk(`thigh_${s}`, pelvis, 0.1, 0, 0);
+    const calf = mk(`calf_${s}`, thigh, 0, -thighLen, 0);
+    const foot = mk(`foot_${s}`, calf, 0, -0.4, 0);
+    mk(`ball_${s}`, foot, 0, 0, -0.1);
+    const upper = mk(`upperarm_${s}`, spine, 0.2, 0.3, 0);
+    const lower = mk(`lowerarm_${s}`, upper, 0, -0.3, 0);
+    const hand = mk(`hand_${s}`, lower, 0, -0.3, 0);
+    mk(`middle_01_${s}`, hand, 0, -0.08, 0);
+  }
+  return root;
+}
+
+describe('太もも長の退化ガード', () => {
+  it('太もも長が 0 の骨配置は null を返す', () => {
+    expect(poseSeatedBody(syntheticModel(0), DEFAULT_BODY)).toBeNull();
+  });
+
+  it('太もも長が 1e-6 未満（5e-7）の骨配置は null を返す', () => {
+    expect(poseSeatedBody(syntheticModel(5e-7), DEFAULT_BODY)).toBeNull();
+  });
+
+  it('太もも長がちょうど 1e-6 の骨配置はガードを通る', () => {
+    expect(poseSeatedBody(syntheticModel(1e-6), DEFAULT_BODY)).not.toBeNull();
+  });
+});
+
+describe('体型の両端と非有限値でのポーズ付け', () => {
+  const allScales = (v: number): BodyParams => ({
+    ...DEFAULT_BODY,
+    shoulderWidth: v,
+    torsoGirth: v,
+    limbLength: v,
+  });
+  // 許容値の較正: 残差には2つの成分がある。
+  // (1) モデル自体の骨長は体型パラメータでは変わらないため、体型を小さくしても
+  //     縮まらない下限がある（実測: wrist 残差は体型 1 で 0.073、0.5 でも 0.104）。
+  // (2) 目標関節（joints）の配置は体型スケール s 倍に広がるため、大きな体型では
+  //     幾何学的な残差も比例して伸びる（実測: 体型 2.0 の wrist 残差は 0.206）。
+  // よって許容値は「基準許容値 × max(1, s)」とする。小さい体型では基準値が下限として効き、
+  // 大きな体型ではスケールに連動して広がる。単に大きな固定値へ広げる較正ではない。
+  // NaN はパラメータ正規化で 1 に clamp される（実測でも体型 1 と同一の残差になる）ため実効スケールは 1。
+  for (const [label, params, s] of [
+    ['0.5', allScales(0.5), 0.5],
+    ['2.0', allScales(2.0), 2.0],
+    ['NaN', allScales(NaN), 1],
+  ] as const) {
+    it(`体型 ${label} でもポーズが付き、関節が joints の近くに来る（許容値はスケール連動）`, async () => {
+      const model = await loadModelScene();
+      const group = poseSeatedBody(model, params);
+      expect(group).not.toBeNull();
+      group!.updateMatrixWorld(true);
+      const joints = bodyJoints(params, -1);
+      const k = Math.max(1, s);
+      expect(pos(group!, 'calf_l').distanceTo(joints.knee)).toBeLessThan(0.08 * k);
+      expect(pos(group!, 'foot_l').distanceTo(joints.ankle)).toBeLessThan(0.08 * k);
+      expect(pos(group!, 'hand_l').distanceTo(joints.wrist)).toBeLessThan(0.12 * k);
+    }, 30000);
+  }
+});
+
+describe('aimBoneAt と rotateBoneAroundWorldAxis の退化ガード', () => {
+  function bonePair(childOffset: THREE.Vector3) {
+    const root = new THREE.Group();
+    const parent = new THREE.Bone();
+    parent.name = 'parent';
+    const child = new THREE.Bone();
+    child.name = 'child';
+    child.position.copy(childOffset);
+    parent.add(child);
+    root.add(parent);
+    root.updateMatrixWorld(true);
+    return { root, parent, child };
+  }
+
+  it('aimBoneAt: 子の現在方向が零ベクトルの骨は回転せず、NaN にもならない', () => {
+    const { root, parent, child } = bonePair(new THREE.Vector3(0, 0, 0));
+    aimBoneAt(root, parent, child, new THREE.Vector3(1, 2, 3));
+    expect(parent.quaternion.equals(new THREE.Quaternion())).toBe(true);
+    const p = child.getWorldPosition(new THREE.Vector3());
+    expect(Number.isFinite(p.x + p.y + p.z)).toBe(true);
+  });
+
+  it('aimBoneAt: 目標が骨の位置そのもの（零ベクトル）なら回転しない', () => {
+    const { root, parent, child } = bonePair(new THREE.Vector3(0, -0.3, 0));
+    aimBoneAt(root, parent, child, new THREE.Vector3(0, 0, 0));
+    expect(parent.quaternion.equals(new THREE.Quaternion())).toBe(true);
+  });
+
+  it('rotateBoneAroundWorldAxis: angle=0 なら骨の姿勢は不変', () => {
+    const { root, parent } = bonePair(new THREE.Vector3(0, -0.3, 0));
+    parent.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), 0.4);
+    const before = parent.quaternion.clone();
+    rotateBoneAroundWorldAxis(root, parent, new THREE.Vector3(1, 0, 0), 0);
+    expect(parent.quaternion.x).toBeCloseTo(before.x, 10);
+    expect(parent.quaternion.y).toBeCloseTo(before.y, 10);
+    expect(parent.quaternion.z).toBeCloseTo(before.z, 10);
+    expect(parent.quaternion.w).toBeCloseTo(before.w, 10);
+  });
+});
+
 describe('dressImportedModel', () => {
   it('肌マテリアルを着せ、目と眉を隠し、輪郭線を足す', async () => {
     const model = await loadModelScene();
@@ -97,5 +289,212 @@ describe('dressImportedModel', () => {
 
   it('体のメッシュが無いモデルは null を返す', () => {
     expect(dressImportedModel(new THREE.Group(), DEFAULT_BODY)).toBeNull();
+  });
+});
+
+describe('dressImportedModel の識別子一致と解放', () => {
+  it('体メッシュ以外の通常 Mesh は隠されず、マテリアルもそのまま残る', async () => {
+    const model = await loadModelScene();
+    const propMat = new THREE.MeshBasicMaterial({ color: 0x123456 });
+    const prop = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.05), propMat);
+    prop.name = 'Prop';
+    model.add(prop);
+    const dressed = dressImportedModel(model, DEFAULT_BODY);
+    expect(dressed).not.toBeNull();
+    expect(prop.visible).toBe(true);
+    expect(prop.material).toBe(propMat);
+    dressed!.dispose();
+  }, 30000);
+
+  it('メッシュ名の大文字小文字が違うと体のメッシュとみなさず null を返す', async () => {
+    const model = await loadModelScene();
+    model.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh && o.name === 'SuperHero_Male') {
+        o.name = 'superhero_male';
+      }
+    });
+    expect(dressImportedModel(model, DEFAULT_BODY)).toBeNull();
+  }, 30000);
+
+  it('メッシュ名の末尾に空白があると体のメッシュとみなさず null を返す', async () => {
+    const model = await loadModelScene();
+    model.traverse((o) => {
+      if ((o as THREE.SkinnedMesh).isSkinnedMesh && o.name === 'SuperHero_Male') {
+        o.name = 'SuperHero_Male ';
+      }
+    });
+    expect(dressImportedModel(model, DEFAULT_BODY)).toBeNull();
+  }, 30000);
+
+  it('dispose で skeleton・肌・輪郭マテリアルの dispose が各 1 回ずつ呼ばれる', async () => {
+    const model = await loadModelScene();
+    const dressed = dressImportedModel(model, DEFAULT_BODY);
+    expect(dressed).not.toBeNull();
+    let outlineMat: THREE.Material | null = null;
+    model.traverse((o) => {
+      const mesh = o as THREE.SkinnedMesh;
+      if (mesh.isSkinnedMesh && (mesh.material as THREE.Material).side === THREE.BackSide) {
+        outlineMat = mesh.material as THREE.Material;
+      }
+    });
+    expect(outlineMat).not.toBeNull();
+    const skeletonSpy = vi.spyOn(dressed!.body.skeleton!, 'dispose');
+    const skinSpy = vi.spyOn(dressed!.body.material as THREE.Material, 'dispose');
+    const outlineSpy = vi.spyOn(outlineMat!, 'dispose');
+    dressed!.dispose();
+    expect(skeletonSpy).toHaveBeenCalledTimes(1);
+    expect(skinSpy).toHaveBeenCalledTimes(1);
+    expect(outlineSpy).toHaveBeenCalledTimes(1);
+  }, 30000);
+});
+
+/** GLTFLoader（FileLoader）が使う fetch と ProgressEvent の代わり */
+function stubFetch(handler: () => Promise<Response>) {
+  vi.stubGlobal(
+    'ProgressEvent',
+    class extends Event {
+      lengthComputable = false;
+      loaded = 0;
+      total = 0;
+      constructor(type: string, init?: Record<string, unknown>) {
+        super(type);
+        Object.assign(this, init);
+      }
+    },
+  );
+  vi.stubGlobal('fetch', vi.fn(handler));
+}
+
+function glbResponse(): Response {
+  const buf = readFileSync(GLB_PATH);
+  return new Response(new Uint8Array(buf), { status: 200 });
+}
+
+describe('createImportedBody とフォールバック', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('存在しない URL（404）では例外を投げず null が返る', async () => {
+    stubFetch(async () => new Response('not found', { status: 404 }));
+    await expect(
+      createImportedBody(DEFAULT_BODY, 'https://example.test/nope.glb'),
+    ).resolves.toBeNull();
+  }, 30000);
+
+  it('読込が失敗しても console.error は出ない', async () => {
+    stubFetch(async () => {
+      throw new TypeError('fetch failed');
+    });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await expect(
+      createImportedBody(DEFAULT_BODY, 'https://example.test/nope.glb'),
+    ).resolves.toBeNull();
+    expect(errSpy).not.toHaveBeenCalled();
+  }, 30000);
+
+  it('dispose を 2 回呼んでも例外にならない', async () => {
+    stubFetch(async () => glbResponse());
+    const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
+    expect(imported).not.toBeNull();
+    imported!.dispose();
+    expect(() => imported!.dispose()).not.toThrow();
+  }, 30000);
+
+  it('並行して 2 回呼んでも、独立した group とマテリアルが返り干渉しない', async () => {
+    stubFetch(async () => glbResponse());
+    const [a, b] = await Promise.all([
+      createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb'),
+      createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb'),
+    ]);
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    expect(a!.group).not.toBe(b!.group);
+    const bodyMat = (g: THREE.Object3D) => {
+      let mat: THREE.Material | null = null;
+      g.traverse((o) => {
+        const mesh = o as THREE.SkinnedMesh;
+        if (mesh.isSkinnedMesh && mesh.name === 'SuperHero_Male') {
+          mat = mesh.material as THREE.Material;
+        }
+      });
+      return mat;
+    };
+    expect(bodyMat(a!.group)).not.toBeNull();
+    expect(bodyMat(a!.group)).not.toBe(bodyMat(b!.group));
+    a!.dispose();
+    b!.dispose();
+  }, 30000);
+
+  it('dispose で体と輪郭線が共有するジオメトリが二重に dispose されない', async () => {
+    stubFetch(async () => glbResponse());
+    const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
+    expect(imported).not.toBeNull();
+    const counts = new Map<THREE.BufferGeometry, number>();
+    imported!.group.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh) {
+        if (!counts.has(mesh.geometry)) {
+          counts.set(mesh.geometry, 0);
+          mesh.geometry.addEventListener('dispose', () =>
+            counts.set(mesh.geometry, counts.get(mesh.geometry)! + 1),
+          );
+        }
+      }
+    });
+    expect(counts.size).toBeGreaterThan(0);
+    imported!.dispose();
+    for (const n of counts.values()) expect(n).toBe(1);
+  }, 30000);
+
+  it('採用したモデルの group は既定レイヤー 0 にあり、一人称・反射の両カメラで描画対象になる', async () => {
+    stubFetch(async () => glbResponse());
+    const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
+    expect(imported).not.toBeNull();
+    imported!.group.traverse((o) => {
+      expect(o.layers.mask).toBe(1); // レイヤー 0 のみ
+    });
+    const { createFirstPersonCamera } = await import('../scene/stage');
+    const { setupReflectionLayers } = await import('../scene/layers');
+    const firstPerson = createFirstPersonCamera();
+    const reflection = new THREE.PerspectiveCamera();
+    setupReflectionLayers(reflection);
+    let sawMesh = false;
+    imported!.group.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh || (o as THREE.SkinnedMesh).isSkinnedMesh) {
+        sawMesh = true;
+        expect(o.layers.test(firstPerson.layers)).toBe(true);
+        expect(o.layers.test(reflection.layers)).toBe(true);
+      }
+    });
+    expect(sawMesh).toBe(true);
+    // 潰した頭は反射でも視認サイズを持たない
+    imported!.group.updateMatrixWorld(true);
+    const headScale = bone(imported!.group, 'Head').getWorldScale(new THREE.Vector3());
+    expect(headScale.x).toBeLessThan(0.01);
+    expect(headScale.y).toBeLessThan(0.01);
+    expect(headScale.z).toBeLessThan(0.01);
+    imported!.dispose();
+  }, 30000);
+});
+
+describe('手続き体へのレイキャスト（モデル採用後の当たり判定）', () => {
+  it('見た目を消した（visible=false）手続き体でも surfaces へのレイキャストは従来通り当たる', () => {
+    const body = createBody(DEFAULT_BODY);
+    expect(body.surfaces).toHaveLength(21);
+    // main.ts の差し替えと同じく、group 以下の見た目を全部消す
+    body.group.traverse((o) => {
+      o.visible = false;
+    });
+    body.group.updateMatrixWorld(true);
+    const ray = new THREE.Raycaster(
+      new THREE.Vector3(0, 2, 0.03),
+      new THREE.Vector3(0, -1, 0),
+    );
+    const hits = ray.intersectObjects(body.surfaces, false);
+    expect(hits.length).toBeGreaterThan(0);
+    for (const h of hits) expect(body.surfaces).toContain(h.object);
+    body.dispose();
   });
 });
