@@ -20,9 +20,13 @@ export class Foam {
   private readonly phase: Float32Array;
   /** 生成順（上限時の再利用で最古を選ぶ） */
   private readonly born: Float32Array;
+  /** 泡ごとの色味（真っ白〜わずかに水色）。均一な白の並びに見えないようにする */
+  private readonly tint: Float32Array;
+  private colorDirty = false;
   private clock = 0;
   private readonly dummy = new THREE.Object3D();
   private readonly tmp = new THREE.Vector3();
+  private readonly scratchColor = new THREE.Color();
 
   constructor(max = 900) {
     this.max = max;
@@ -32,6 +36,7 @@ export class Foam {
     this.target = new Float32Array(max);
     this.phase = new Float32Array(max);
     this.born = new Float32Array(max);
+    this.tint = new Float32Array(max * 3);
 
     const geo = new THREE.IcosahedronGeometry(1, 1);
     const mat = createToonMaterial({
@@ -78,6 +83,15 @@ export class Foam {
     this.target[i] = radius * (0.75 + Math.random() * 0.5);
     this.phase[i] = Math.random() * Math.PI * 2;
     this.born[i] = this.clock;
+    // 色味: 白を基調に、赤みを少し落とした水色寄りを混ぜる
+    this.tint[i * 3] = 0.9 + Math.random() * 0.1;
+    this.tint[i * 3 + 1] = 0.95 + Math.random() * 0.05;
+    this.tint[i * 3 + 2] = 1;
+    this.mesh.setColorAt(
+      i,
+      this.scratchColor.setRGB(this.tint[i * 3], this.tint[i * 3 + 1], this.tint[i * 3 + 2]),
+    );
+    this.colorDirty = true;
   }
 
   /** center から radius 以内の泡を、rate（1 秒あたりの縮小率）で縮める */
@@ -120,17 +134,22 @@ export class Foam {
       this.size[i] += (this.target[i] - this.size[i]) * lerp;
       const wobble = 1 + Math.sin(this.clock * 2.2 + this.phase[i]) * 0.05;
       const s = this.size[i] * wobble;
-      // 体表に半分ほど埋めて、法線方向へ少しつぶれた形にする
+      // 体表に半分ほど埋めて、法線方向へ少しつぶれた形にする（つぶれ具合は泡ごとに変える）
+      const squash = 0.76 + 0.1 * (0.5 + 0.5 * Math.sin(this.phase[i] * 3.7));
       this.tmp.set(this.normal[i * 3], this.normal[i * 3 + 1], this.normal[i * 3 + 2]);
       this.dummy.position.set(this.pos[i * 3], this.pos[i * 3 + 1], this.pos[i * 3 + 2]);
       this.dummy.position.addScaledVector(this.tmp, s * 0.25);
       this.dummy.quaternion.setFromUnitVectors(UP, this.tmp);
-      this.dummy.scale.set(s, s * 0.8, s);
+      this.dummy.scale.set(s, s * squash, s);
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);
     }
     this.mesh.count = this.count;
     this.mesh.instanceMatrix.needsUpdate = true;
+    if (this.colorDirty && this.mesh.instanceColor) {
+      this.mesh.instanceColor.needsUpdate = true;
+      this.colorDirty = false;
+    }
   }
 
   private removeAt(i: number): void {
@@ -138,6 +157,12 @@ export class Foam {
     if (i === last) return;
     this.pos.copyWithin(i * 3, last * 3, last * 3 + 3);
     this.normal.copyWithin(i * 3, last * 3, last * 3 + 3);
+    this.tint.copyWithin(i * 3, last * 3, last * 3 + 3);
+    this.mesh.setColorAt(
+      i,
+      this.scratchColor.setRGB(this.tint[i * 3], this.tint[i * 3 + 1], this.tint[i * 3 + 2]),
+    );
+    this.colorDirty = true;
     this.size[i] = this.size[last];
     this.target[i] = this.target[last];
     this.phase[i] = this.phase[last];

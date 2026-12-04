@@ -40,6 +40,8 @@ export class Mirror {
   readonly height: number;
   readonly center: THREE.Vector3;
   private readonly fogTexture: THREE.CanvasTexture | null;
+  private readonly dropletTexture: THREE.CanvasTexture | null;
+  private readonly dropletMat: THREE.MeshBasicMaterial | null;
   private readonly ctx: CanvasRenderingContext2D | null;
   private readonly image: ImageData | null;
   private fogDirty = true;
@@ -54,7 +56,7 @@ export class Mirror {
     this.surface = new Reflector(new THREE.PlaneGeometry(opts.width, opts.height), {
       textureWidth: Math.round((size * opts.width) / long),
       textureHeight: Math.round((size * opts.height) / long),
-      color: 0xb8c4c8,
+      color: 0xccd6d9,
       clipBias: 0.003,
       multisample: opts.multisample,
     });
@@ -80,8 +82,17 @@ export class Mirror {
       if (due()) render.apply(this.surface, args);
     };
 
+    // 鏡の後ろの柔らかい影（壁から少し浮いて見えるようにする）
+    const shadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(opts.width + 0.14, opts.height + 0.14),
+      new THREE.MeshBasicMaterial({ color: 0x51707c, transparent: true, opacity: 0.18, depthWrite: false }),
+    );
+    shadow.position.copy(this.center).add(new THREE.Vector3(0.012, -0.014, -0.0035));
+    shadow.raycast = () => {};
+    this.group.add(shadow);
+
     // 曇り: 小さなキャンバスに濃さを灰色で書き、鏡の手前の面の alphaMap にする（縁はテクスチャの補間でやわらかく）
-    const cols = 64;
+    const cols = 96;
     const rows = Math.max(8, Math.round((cols * opts.height) / opts.width));
     this.fog = new FogMask(cols, rows, opts.height / opts.width);
     const canvas = document.createElement('canvas');
@@ -94,8 +105,9 @@ export class Mirror {
       new THREE.PlaneGeometry(opts.width, opts.height),
       new THREE.MeshBasicMaterial({
         color: MIRROR_FOG_COLOR,
+        map: createFogGradient(),
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.8,
         alphaMap: this.fogTexture,
         depthWrite: false,
       }),
@@ -104,7 +116,24 @@ export class Mirror {
     fogMesh.raycast = () => {};
     this.group.add(fogMesh);
 
-    // 細い枠
+    // 曇りの質感: 結露の水滴の粒々を重ねる。濃さは全体の曇り具合に追従させる（update で決める）
+    this.dropletTexture = this.ctx ? createDropletTexture() : null;
+    this.dropletMat = this.dropletTexture
+      ? new THREE.MeshBasicMaterial({
+          map: this.dropletTexture,
+          transparent: true,
+          opacity: 0,
+          depthWrite: false,
+        })
+      : null;
+    if (this.dropletMat) {
+      const droplets = new THREE.Mesh(new THREE.PlaneGeometry(opts.width, opts.height), this.dropletMat);
+      droplets.position.copy(this.center).add(new THREE.Vector3(0, 0, 0.0035));
+      droplets.raycast = () => {};
+      this.group.add(droplets);
+    }
+
+    // 枠: 外側の太い枠＋内側の細い明るい見切りで、二重の額縁にする
     const frameMat = createToonMaterial({ color: MIRROR_FRAME_COLOR, rimStrength: 0.15 });
     const t = 0.025;
     const bars: [number, number, number, number][] = [
@@ -118,6 +147,20 @@ export class Mirror {
       bar.position.set(this.center.x + x, this.center.y + y, this.center.z + 0.004);
       bar.raycast = () => {};
       this.group.add(bar);
+    }
+    const trimMat = createToonMaterial({ color: 0xd9e6ea, rimStrength: 0.45 });
+    const u = 0.007;
+    const trims: [number, number, number, number][] = [
+      [0, opts.height / 2 - u / 2, opts.width, u],
+      [0, -opts.height / 2 + u / 2, opts.width, u],
+      [opts.width / 2 - u / 2, 0, u, opts.height - u * 2],
+      [-opts.width / 2 + u / 2, 0, u, opts.height - u * 2],
+    ];
+    for (const [x, y, w, h] of trims) {
+      const trim = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.006), trimMat);
+      trim.position.set(this.center.x + x, this.center.y + y, this.center.z + 0.005);
+      trim.raycast = () => {};
+      this.group.add(trim);
     }
     this.upload();
   }
@@ -137,6 +180,8 @@ export class Mirror {
     if (this.fog.update(dt)) this.fogDirty = true;
     this.sinceUpload += dt;
     if (this.fogDirty && this.sinceUpload >= FOG_UPLOAD_INTERVAL) this.upload();
+    // 結露の水滴は、曇りが濃いほどはっきり見える
+    if (this.dropletMat) this.dropletMat.opacity = 0.38 * this.fog.coverage();
   }
 
   /**
@@ -146,6 +191,7 @@ export class Mirror {
   dispose(): void {
     this.surface.dispose(); // 反射の描画先と反射のマテリアル
     this.fogTexture?.dispose();
+    this.dropletTexture?.dispose();
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -159,7 +205,95 @@ export class Mirror {
     this.fogDirty = false;
     if (!this.ctx || !this.image || !this.fogTexture) return;
     this.fog.writeTo(this.image.data);
+    this.applyDrips(this.image.data);
     this.ctx.putImageData(this.image, 0, 0);
     this.fogTexture.needsUpdate = true;
   }
+
+  /**
+   * 曇りが取れた所から下へ、水が垂れた跡を描く（見た目だけ。曇りのデータ自体は変えない）。
+   * 晴れた部分の下にある曇りに、細い筋状の薄れを残す。画素は上から並ぶので、下方向 = 行が増える向き。
+   */
+  private applyDrips(data: Uint8ClampedArray): void {
+    const { cols, rows } = this.fog;
+    for (let i = 0; i < cols; i++) {
+      let carry = 0;
+      for (let r = 0; r < rows; r++) {
+        const p = (r * cols + i) * 4;
+        const g = data[p + 1] / 255;
+        if (g < 0.6) {
+          carry = Math.max(carry, (0.6 - g) * 0.55);
+          continue;
+        }
+        carry *= 0.86;
+        if (carry > 0.03) {
+          const ng = Math.round(Math.max(0.3, g - carry) * 255);
+          data[p] = ng;
+          data[p + 1] = ng;
+          data[p + 2] = ng;
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 曇りの色の縦グラデーション（上がやや青く薄く、下が乳白く濃い）。
+ * alphaMap の濃さではなく色味だけを変えるので、曇りのデータには影響しない。
+ */
+function createFogGradient(): THREE.DataTexture {
+  const h = 32;
+  const data = new Uint8Array(h * 4);
+  for (let j = 0; j < h; j++) {
+    const t = j / (h - 1); // 0 = 下端（v=0）, 1 = 上端。下端は乳白く、上端はやや青い
+    data[j * 4] = Math.round(255 - t * 26);
+    data[j * 4 + 1] = Math.round(255 - t * 12);
+    data[j * 4 + 2] = 255;
+    data[j * 4 + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, 1, h, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 結露の水滴テクスチャ。小さな粒と、ところどころ垂れた跡を、透明な地に白で描く。
+ * 描画 API が無い環境（テスト等）では null を返し、水滴の重ね自体を省く。
+ */
+function createDropletTexture(): THREE.CanvasTexture | null {
+  const w = 192;
+  const h = 144;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx || typeof ctx.arc !== 'function' || typeof ctx.fillRect !== 'function') return null;
+  // 粒
+  for (let i = 0; i < 900; i++) {
+    const x = Math.random() * w;
+    const y = Math.random() * h;
+    const r = 0.4 + Math.random() * Math.random() * 1.8;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255,255,255,${0.1 + Math.random() * 0.3})`;
+    ctx.fill();
+    if (r > 1.1) {
+      ctx.beginPath();
+      ctx.arc(x - r * 0.3, y - r * 0.3, r * 0.35, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.fill();
+    }
+  }
+  // 垂れた跡
+  for (let i = 0; i < 26; i++) {
+    const x = Math.random() * w;
+    const y = Math.random() * h * 0.6;
+    const len = 6 + Math.random() * 22;
+    ctx.fillStyle = `rgba(255,255,255,${0.05 + Math.random() * 0.1})`;
+    ctx.fillRect(x, y, 1.1, len);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }

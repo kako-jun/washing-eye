@@ -18,6 +18,17 @@ export function activeShare(flow: number): number {
   return 0.55 + 0.45 * Math.min(1, Math.max(0, flow));
 }
 
+/** 湯気の発生源（湯面など）。share は、その源から生まれる粒の割合 */
+export interface SteamEmitter {
+  x: number;
+  z: number;
+  /** 生まれる高さ */
+  y: number;
+  radiusX: number;
+  radiusZ: number;
+  share: number;
+}
+
 /**
  * 湯気。大きく柔らかい粒子がゆっくり立ちのぼり、風に流されて漂いながら、フェードして入れ替わる。
  * シャワーの水が出ているときは粒が増え、少し速く立ちのぼって流れる（動きは穏やかに）。
@@ -36,8 +47,10 @@ export class Steam {
   private readonly geo: THREE.BufferGeometry;
   private t = 0;
   private readonly material: THREE.ShaderMaterial;
+  private readonly emitters: SteamEmitter[];
 
-  constructor(count = 70) {
+  constructor(count = 70, opts: { emitters?: SteamEmitter[] } = {}) {
+    this.emitters = opts.emitters ?? [];
     this.n = count;
     this.pos = new Float32Array(count * 3);
     this.life = new Float32Array(count);
@@ -61,12 +74,14 @@ export class Steam {
         uColor: { value: new THREE.Color(0xffffff) },
         uScale: { value: 1 },
         uIntensity: { value: 0.5 },
+        uTime: { value: 0 },
       },
       vertexShader: /* glsl */ `
         attribute float aAlpha;
         attribute float aSeed;
         uniform float uScale;
         varying float vAlpha;
+        varying float vSeed;
         void main() {
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mv;
@@ -74,17 +89,32 @@ export class Steam {
           gl_PointSize = size / -mv.z;
           // 近すぎる粒は視界を覆うので薄くする
           vAlpha = aAlpha * smoothstep(0.15, 0.6, -mv.z);
+          vSeed = aSeed;
         }
       `,
       fragmentShader: /* glsl */ `
         uniform vec3 uColor;
         uniform float uIntensity;
+        uniform float uTime;
         varying float vAlpha;
+        varying float vSeed;
+        float blob(vec2 p) {
+          float d = length(p) * 2.0;
+          float a = smoothstep(1.0, 0.0, d);
+          return a * a;
+        }
         void main() {
           vec2 c = gl_PointCoord - 0.5;
-          float d = length(c) * 2.0;
-          float a = smoothstep(1.0, 0.0, d);
-          a *= a;
+          // 粒ごとにゆっくり回して、もくもくの形が流れていくように見せる
+          float ang = vSeed * 6.2831 + uTime * (0.04 + vSeed * 0.05) * (vSeed > 0.5 ? 1.0 : -1.0);
+          float ca = cos(ang);
+          float sa = sin(ang);
+          c = mat2(ca, -sa, sa, ca) * c;
+          // 3 つの柔らかい塊を重ねて、単なる丸ではない湯気の粒にする
+          float a = blob(c) * 0.85
+                  + blob(c - vec2(0.17, 0.11)) * 0.6
+                  + blob(c + vec2(0.15, -0.13)) * 0.5;
+          a /= 1.95;
           gl_FragColor = vec4(uColor, a * vAlpha * uIntensity);
         }
       `,
@@ -114,6 +144,7 @@ export class Steam {
 
   update(dt: number): void {
     this.t += dt;
+    this.material.uniforms.uTime.value = this.t;
     let respawned = false;
     const wind = steamWind(this.t, this.flow);
     const rise = 1 + 0.8 * this.flow;
@@ -141,11 +172,29 @@ export class Steam {
   }
 
   private respawn(i: number, life: number): void {
-    const a = Math.random() * Math.PI * 2;
-    const r = 0.35 + Math.random() * 1.3;
-    this.pos[i * 3] = Math.cos(a) * r;
-    this.pos[i * 3 + 1] = -0.4 + Math.random() * 1.2 + life * 0.6;
-    this.pos[i * 3 + 2] = Math.sin(a) * r - 0.3;
+    // 発生源（湯面など）があれば、その割合だけ湯の上から生まれる
+    let emitter: SteamEmitter | null = null;
+    if (this.emitters.length > 0) {
+      let roll = Math.random();
+      for (const e of this.emitters) {
+        if (roll < e.share) {
+          emitter = e;
+          break;
+        }
+        roll -= e.share;
+      }
+    }
+    if (emitter) {
+      this.pos[i * 3] = emitter.x + (Math.random() * 2 - 1) * emitter.radiusX;
+      this.pos[i * 3 + 1] = emitter.y + Math.random() * 0.25 + life * 0.6;
+      this.pos[i * 3 + 2] = emitter.z + (Math.random() * 2 - 1) * emitter.radiusZ;
+    } else {
+      const a = Math.random() * Math.PI * 2;
+      const r = 0.35 + Math.random() * 1.3;
+      this.pos[i * 3] = Math.cos(a) * r;
+      this.pos[i * 3 + 1] = -0.4 + Math.random() * 1.2 + life * 0.6;
+      this.pos[i * 3 + 2] = Math.sin(a) * r - 0.3;
+    }
     this.life[i] = life;
     this.speed[i] = 0.06 + Math.random() * 0.06;
     this.seed[i] = Math.random();
