@@ -99,6 +99,33 @@ describe('浴室の追加物（側壁・後壁・天井・窓・棚・手桶）'
     expect(count).toBeGreaterThan(0);
   });
 
+  it('手桶は壁だけが両面（DoubleSide）で、底・縁は単面（FrontSide）のままである', async () => {
+    const stage = await buildStage();
+    const bucket = stage.scene.children.find(
+      (o) =>
+        (o as THREE.Group).isGroup &&
+        o.position.equals(new THREE.Vector3(-0.55, -0.365, -0.52)),
+    );
+    expect(bucket).toBeDefined();
+    const byGeometryType = (type: string) =>
+      bucket!.children.find(
+        (c) => ((c as THREE.Mesh).geometry as THREE.BufferGeometry).type === type,
+      ) as THREE.Mesh | undefined;
+    const wall = byGeometryType('CylinderGeometry');
+    const bottom = byGeometryType('CircleGeometry');
+    const rim = byGeometryType('TorusGeometry');
+    expect(wall).toBeDefined();
+    expect(bottom).toBeDefined();
+    expect(rim).toBeDefined();
+    // 開いた円柱の壁は内側も見えるので両面。底・縁は単面のまま
+    expect((wall!.material as THREE.Material).side).toBe(THREE.DoubleSide);
+    expect((bottom!.material as THREE.Material).side).toBe(THREE.FrontSide);
+    expect((rim!.material as THREE.Material).side).toBe(THREE.FrontSide);
+    // 壁と底・縁でマテリアルが分かれている（共有すると side の設定が漏れる）
+    expect(wall!.material).not.toBe(bottom!.material);
+    expect(wall!.material).not.toBe(rim!.material);
+  });
+
   it('床テクスチャ生成を含め、ctx のモックが fillRect／strokeRect のみでも createStage が例外なく完走する', async () => {
     await expect(buildStage()).resolves.toBeDefined();
   });
