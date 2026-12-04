@@ -185,11 +185,14 @@ export function createStage(canvas: HTMLCanvasElement): Stage {
   // 手桶（腰掛けの脇の床）
   const bucketMat = createToonMaterial({ color: 0x8fc3cf, rimStrength: 0.25 });
   const bucket = new THREE.Group();
+  // 壁だけ両面にする（開いた円柱なので内側も見える）。底・縁と共有する bucketMat には
+  // 効かせないよう、壁専用のマテリアルを用意する
+  const bucketWallMat = createToonMaterial({ color: 0x8fc3cf, rimStrength: 0.25 });
+  bucketWallMat.side = THREE.DoubleSide;
   const bucketWall = new THREE.Mesh(
     new THREE.CylinderGeometry(0.115, 0.092, 0.11, 20, 1, true),
-    bucketMat,
+    bucketWallMat,
   );
-  bucketWall.material.side = THREE.DoubleSide;
   bucket.add(bucketWall);
   const bucketBottom = new THREE.Mesh(new THREE.CircleGeometry(0.092, 20), bucketMat);
   bucketBottom.rotation.x = -Math.PI / 2;

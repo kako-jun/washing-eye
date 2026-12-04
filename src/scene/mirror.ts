@@ -40,6 +40,7 @@ export class Mirror {
   readonly height: number;
   readonly center: THREE.Vector3;
   private readonly fogTexture: THREE.CanvasTexture | null;
+  private readonly fogGradientTexture: THREE.DataTexture;
   private readonly dropletTexture: THREE.CanvasTexture | null;
   private readonly dropletMat: THREE.MeshBasicMaterial | null;
   private readonly ctx: CanvasRenderingContext2D | null;
@@ -101,11 +102,12 @@ export class Mirror {
     this.ctx = canvas.getContext('2d');
     this.image = this.ctx ? this.ctx.createImageData(cols, rows) : null;
     this.fogTexture = this.ctx ? new THREE.CanvasTexture(canvas) : null;
+    this.fogGradientTexture = createFogGradient();
     const fogMesh = new THREE.Mesh(
       new THREE.PlaneGeometry(opts.width, opts.height),
       new THREE.MeshBasicMaterial({
         color: MIRROR_FOG_COLOR,
-        map: createFogGradient(),
+        map: this.fogGradientTexture,
         transparent: true,
         opacity: 0.8,
         alphaMap: this.fogTexture,
@@ -191,6 +193,7 @@ export class Mirror {
   dispose(): void {
     this.surface.dispose(); // 反射の描画先と反射のマテリアル
     this.fogTexture?.dispose();
+    this.fogGradientTexture.dispose(); // material.dispose() ではテクスチャは解放されない
     this.dropletTexture?.dispose();
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;

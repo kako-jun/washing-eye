@@ -21,12 +21,16 @@ export const BATH_STEAM_EMITTER: SteamEmitter = {
   share: 0.45,
 };
 
-/** 湯面の波の高さ（描画シェーダーと泡の浮き沈みで同じ式を使う） */
-export function bathWaveHeight(x: number, z: number, t: number): number {
+/**
+ * 湯面の波の高さ（描画シェーダーと泡の浮き沈みで同じ式を使う）。
+ * 引数は湯面（PlaneGeometry）のローカル座標: x はそのままローカル x、
+ * localY はローカル y で、世界座標では奥行きの符号反転（-z）に対応する。
+ */
+export function bathWaveHeight(x: number, localY: number, t: number): number {
   return (
     Math.sin(x * 21.0 + t * 1.7) * 0.0055 +
-    Math.sin(z * 16.0 - t * 1.25) * 0.0045 +
-    Math.sin((x + z) * 9.0 + t * 0.6) * 0.003
+    Math.sin(localY * 16.0 - t * 1.25) * 0.0045 +
+    Math.sin((x + localY) * 9.0 + t * 0.6) * 0.003
   );
 }
 

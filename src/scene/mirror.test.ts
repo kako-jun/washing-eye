@@ -124,6 +124,7 @@ describe('鏡の描画先と解放', () => {
     const rt = vi.spyOn(m.surface.getRenderTarget(), 'dispose');
     const fogTexture = (m as any).fogTexture as THREE.Texture;
     const tex = vi.spyOn(fogTexture, 'dispose');
+    const gradient = vi.spyOn((m as any).fogGradientTexture as THREE.Texture, 'dispose');
     const geometries: ReturnType<typeof vi.spyOn>[] = [];
     m.group.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) geometries.push(vi.spyOn((o as THREE.Mesh).geometry, 'dispose'));
@@ -131,6 +132,7 @@ describe('鏡の描画先と解放', () => {
     m.dispose();
     expect(rt).toHaveBeenCalled();
     expect(tex).toHaveBeenCalled();
+    expect(gradient).toHaveBeenCalledTimes(1); // 曇りグラデーションの DataTexture も解放する
     for (const g of geometries) expect(g).toHaveBeenCalled();
   });
 });
