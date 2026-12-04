@@ -316,6 +316,13 @@ export async function createImportedBody(
         // 片方の解放が投げてももう一方は必ず走らせ、最初に投げられた例外は
         // 握りつぶさずに両方の解放を終えてから再スローする（2つ目が投げても
         // 最初の例外を保持し、バグを覆い隠さない）。
+        // なお「もう一方は必ず走らせる」保証は dressedBody.dispose() と
+        // modelResources.dispose() の2つの呼び出しの間に限る。各 dispose の内部
+        // （例：dressedBody 内で肌マテリアルの解放が投げた場合に輪郭マテリアルが
+        // 解放されるかどうか）については、three.js 側の dispose の振る舞いに委ねる。
+        // skeleton は try の前に確保する：dressedBody.dispose() が体の骨格を
+        // 解放した後でも、同一の骨格参照を modelResources.dispose() の
+        // skipSkeleton として渡せるよう、解放前に参照を控えておくため。
         const skeleton = dressedBody.body.skeleton ?? undefined;
         let firstError: unknown;
         let hasError = false;
