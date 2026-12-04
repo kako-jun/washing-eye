@@ -470,6 +470,44 @@ describe('createImportedBody とフォールバック', () => {
     expect(new Set(matInstances).size).toBe(matInstances.length);
   }, 30000);
 
+  it('成功経路の dispose は、肌マテリアルの dispose が投げてもモデル資源の解放を走らせ、その例外をそのまま投げる', async () => {
+    stubFetch(async () => glbResponse());
+    const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
+    expect(imported).not.toBeNull();
+    const eFirst = new Error('肌マテリアルの dispose が投げた例外');
+    const toonDispose = vi
+      .spyOn(THREE.MeshToonMaterial.prototype, 'dispose')
+      .mockImplementation(() => {
+        throw eFirst;
+      });
+    const geoDispose = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    expect(() => imported!.dispose()).toThrow(eFirst);
+    expect(toonDispose).toHaveBeenCalled();
+    // dressed の解放が投げても modelResources.dispose が走った証拠
+    expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
+  }, 30000);
+
+  it('成功経路の dispose は、肌とジオメトリの両方の dispose が投げても最初に投げられた例外を保持する', async () => {
+    stubFetch(async () => glbResponse());
+    const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
+    expect(imported).not.toBeNull();
+    const eFirst = new Error('肌マテリアルの dispose が投げた例外（先）');
+    const eSecond = new Error('ジオメトリの dispose が投げた例外（後）');
+    const toonDispose = vi
+      .spyOn(THREE.MeshToonMaterial.prototype, 'dispose')
+      .mockImplementation(() => {
+        throw eFirst;
+      });
+    const geoDispose = vi
+      .spyOn(THREE.BufferGeometry.prototype, 'dispose')
+      .mockImplementation(() => {
+        throw eSecond;
+      });
+    expect(() => imported!.dispose()).toThrow(eFirst);
+    expect(toonDispose).toHaveBeenCalled();
+    expect(geoDispose).toHaveBeenCalled();
+  }, 30000);
+
   it('採用したモデルの group は既定レイヤー 0 にあり、一人称・反射の両カメラで描画対象になる', async () => {
     stubFetch(async () => glbResponse());
     const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
@@ -507,6 +545,19 @@ describe('createImportedBody の失敗経路での資源解放', () => {
     vi.restoreAllMocks();
   });
 
+  /** 指定したキーの読み取りで例外を投げる getter を仕込んだ params のコピー */
+  const throwingParams = (key: 'skinColor' | 'shoulderWidth', error: Error): BodyParams => {
+    const params: BodyParams = { ...DEFAULT_BODY };
+    Object.defineProperty(params, key, {
+      enumerable: true,
+      configurable: true,
+      get() {
+        throw error;
+      },
+    });
+    return params;
+  };
+
   /** GLB の JSON チャンク内の名前を同長の別名に書き換えた応答（長さが変わらないので構造は壊れない） */
   function renamedGlbResponse(from: string, to: string): Response {
     const buf = readFileSync(GLB_PATH);
@@ -537,6 +588,68 @@ describe('createImportedBody の失敗経路での資源解放', () => {
     expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
     // 着せ替えた肌・輪郭（dressed.dispose）に加え、元のマテリアルも解放される
     expect(matDispose.mock.calls.length).toBeGreaterThan(2);
+  }, 30000);
+
+  it('skinColor の getter が投げた元の例外は、資源解放のジオメトリ dispose が投げても覆われずにそのまま伝播する', async () => {
+    stubFetch(async () => glbResponse());
+    const eOrig = new Error('skinColor の getter が投げた元の例外');
+    const eRes = new Error('資源解放のジオメトリ dispose が投げた例外');
+    const geoDispose = vi
+      .spyOn(THREE.BufferGeometry.prototype, 'dispose')
+      .mockImplementation(() => {
+        throw eRes;
+      });
+    await expect(
+      createImportedBody(throwingParams('skinColor', eOrig), 'https://example.test/model.glb'),
+    ).rejects.toBe(eOrig);
+    // 例外時点で resources は生成済みで、その解放が実際に試みられた証拠
+    expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
+  }, 30000);
+
+  it('shoulderWidth の getter が投げた元の例外は、dressed の dispose が投げても覆われず、資源解放も続けて実行される', async () => {
+    stubFetch(async () => glbResponse());
+    const eOrig = new Error('shoulderWidth の getter が投げた元の例外');
+    const eDressed = new Error('dressed の肌マテリアル dispose が投げた例外');
+    const toonDispose = vi
+      .spyOn(THREE.MeshToonMaterial.prototype, 'dispose')
+      .mockImplementation(() => {
+        throw eDressed;
+      });
+    const geoDispose = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    await expect(
+      createImportedBody(
+        throwingParams('shoulderWidth', eOrig),
+        'https://example.test/model.glb',
+      ),
+    ).rejects.toBe(eOrig);
+    expect(toonDispose).toHaveBeenCalled();
+    // dressed の解放が投げた後も resources.dispose が実行された証拠
+    expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
+  }, 30000);
+
+  it('shoulderWidth の getter が投げた元の例外は、dressed と資源解放の両方の dispose が投げても覆われずにそのまま伝播する', async () => {
+    stubFetch(async () => glbResponse());
+    const eOrig = new Error('shoulderWidth の getter が投げた元の例外（両 dispose 失敗時）');
+    const eDressed = new Error('dressed の肌マテリアル dispose が投げた例外（両 dispose 失敗時）');
+    const eRes = new Error('資源解放のジオメトリ dispose が投げた例外（両 dispose 失敗時）');
+    const toonDispose = vi
+      .spyOn(THREE.MeshToonMaterial.prototype, 'dispose')
+      .mockImplementation(() => {
+        throw eDressed;
+      });
+    const geoDispose = vi
+      .spyOn(THREE.BufferGeometry.prototype, 'dispose')
+      .mockImplementation(() => {
+        throw eRes;
+      });
+    await expect(
+      createImportedBody(
+        throwingParams('shoulderWidth', eOrig),
+        'https://example.test/model.glb',
+      ),
+    ).rejects.toBe(eOrig);
+    expect(toonDispose).toHaveBeenCalled();
+    expect(geoDispose).toHaveBeenCalled();
   }, 30000);
 });
 
