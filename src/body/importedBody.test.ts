@@ -481,7 +481,15 @@ describe('createImportedBody とフォールバック', () => {
         throw eFirst;
       });
     const geoDispose = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
-    expect(() => imported!.dispose()).toThrow(eFirst);
+    // 投げられた例外オブジェクトそのものを捕捉し、同一性（toBe）で固定する。
+    // 投げなかった場合は thrown が undefined のままになり toBe が失敗する。
+    let thrown: unknown;
+    try {
+      imported!.dispose();
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBe(eFirst);
     expect(toonDispose).toHaveBeenCalled();
     // dressed の解放が投げても modelResources.dispose が走った証拠
     expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
@@ -503,7 +511,15 @@ describe('createImportedBody とフォールバック', () => {
       .mockImplementation(() => {
         throw eSecond;
       });
-    expect(() => imported!.dispose()).toThrow(eFirst);
+    // 投げられた例外オブジェクトそのものを捕捉し、同一性（toBe）で固定する。
+    // 投げなかった場合は thrown が undefined のままになり toBe が失敗する。
+    let thrown: unknown;
+    try {
+      imported!.dispose();
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBe(eFirst);
     expect(toonDispose).toHaveBeenCalled();
     expect(geoDispose).toHaveBeenCalled();
   }, 30000);
