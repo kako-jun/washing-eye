@@ -230,7 +230,10 @@ export function dressImportedModel(
 /**
  * 読み込んだモデル本体が持つ資源（ジオメトリ・元のマテリアルとそのテクスチャ・骨格）の控え。
  * 着せ替え（dressImportedModel）で差し替えたマテリアルは含まないので、
- * 失敗経路でこれを解放しても dressed.dispose() と二重解放にならない。
+ * これを解放しても dressed.dispose() と二重解放にならない（骨格だけは body's skeleton が
+ * dressed.dispose() の担当なので、呼び出し側が skipSkeleton で除く）。
+ * 失敗経路だけでなく成功経路の dispose でも使い、差し替えで孤児になった元の体マテリアルや
+ * 目・眉メッシュの元のマテリアルまで解放する。
  */
 function collectModelResources(model: THREE.Object3D) {
   const geometries = new Set<THREE.BufferGeometry>();
@@ -271,6 +274,8 @@ function collectModelResources(model: THREE.Object3D) {
  * それ以外の想定外の例外は reject として伝播させる（バグを「読み込めなかった」で
  * 覆い隠さないため）。呼び出し側（main.ts）は .catch で受け、手続き体のまま続ける。
  * 失敗経路では、読み込んだモデル本体の資源も解放してから返す／投げる。
+ * 成功経路でも控えは保持し、返した ImportedBody の dispose でモデル本体の資源
+ * （差し替えで孤児になった元のマテリアルやそのテクスチャを含む）を解放する。
  */
 export async function createImportedBody(
   params: BodyParams,
@@ -283,9 +288,10 @@ export async function createImportedBody(
     return null;
   }
 
-  const resources = collectModelResources(model);
+  let resources: ReturnType<typeof collectModelResources> | null = null;
   let dressed: ReturnType<typeof dressImportedModel> = null;
   try {
+    resources = collectModelResources(model);
     dressed = dressImportedModel(model, params);
     if (!dressed) {
       resources.dispose();
@@ -298,27 +304,32 @@ export async function createImportedBody(
       return null;
     }
     const dressedBody = dressed;
+    const modelResources = resources;
 
     const result: ImportedBody = {
       group,
       dispose() {
-        const geometries = new Set<THREE.BufferGeometry>();
-        group.traverse((o) => {
-          const mesh = o as THREE.Mesh;
-          if (mesh.isMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh) geometries.add(mesh.geometry);
-        });
-        geometries.forEach((g) => g.dispose());
+        // 解放対象の重複整理: ジオメトリ・元のマテリアル／テクスチャ・目眉の骨格は
+        // modelResources が、体の骨格・肌・輪郭マテリアルは dressedBody が担当する。
+        // 輪郭メッシュは体のジオメトリを共有するが、modelResources 側は Set で
+        // 一意化済みなので二重解放にならない。体の骨格は skipSkeleton で除く。
         dressedBody.dispose();
+        modelResources.dispose(dressedBody.body.skeleton ?? undefined);
       },
     };
     return result;
   } catch (e) {
-    // 想定外の例外でも読み込んだ資源は残さない。着せ替え済みならそちらも解放する
-    if (dressed) {
-      dressed.dispose();
-      resources.dispose(dressed.body.skeleton ?? undefined);
-    } else {
-      resources.dispose();
+    // 想定外の例外でも読み込んだ資源は残さない。各 dispose が投げても残りの解放は
+    // 走らせ、元の例外は覆わずにそのまま伝播させる
+    try {
+      dressed?.dispose();
+    } catch {
+      // 解放の失敗で元の例外を覆わない
+    }
+    try {
+      resources?.dispose(dressed?.body.skeleton ?? undefined);
+    } catch {
+      // 解放の失敗で元の例外を覆わない
     }
     throw e;
   }

@@ -448,6 +448,28 @@ describe('createImportedBody とフォールバック', () => {
     for (const n of counts.values()) expect(n).toBe(1);
   }, 30000);
 
+  it('成功経路の dispose で、差し替えで孤児になった元のマテリアルも含めモデル本体の資源が解放され、二重解放もない', async () => {
+    stubFetch(async () => glbResponse());
+    const geoDispose = vi.spyOn(THREE.BufferGeometry.prototype, 'dispose');
+    const matDispose = vi.spyOn(THREE.Material.prototype, 'dispose');
+    const skelDispose = vi.spyOn(THREE.Skeleton.prototype, 'dispose');
+    const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
+    expect(imported).not.toBeNull();
+    geoDispose.mockClear();
+    matDispose.mockClear();
+    skelDispose.mockClear();
+    imported!.dispose();
+    expect(geoDispose.mock.calls.length).toBeGreaterThan(0);
+    // 肌・輪郭（dressed.dispose）の 2 件に加え、元の体・目・眉のマテリアルも解放される
+    expect(matDispose.mock.calls.length).toBeGreaterThan(2);
+    // 骨格も解放され、体の骨格が dressed とモデル資源の両方から二重に解放されない
+    expect(skelDispose.mock.calls.length).toBeGreaterThan(0);
+    const skelInstances = skelDispose.mock.instances;
+    expect(new Set(skelInstances).size).toBe(skelInstances.length);
+    const matInstances = matDispose.mock.instances;
+    expect(new Set(matInstances).size).toBe(matInstances.length);
+  }, 30000);
+
   it('採用したモデルの group は既定レイヤー 0 にあり、一人称・反射の両カメラで描画対象になる', async () => {
     stubFetch(async () => glbResponse());
     const imported = await createImportedBody(DEFAULT_BODY, 'https://example.test/model.glb');
