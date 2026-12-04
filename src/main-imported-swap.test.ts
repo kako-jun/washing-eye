@@ -261,8 +261,19 @@ describe('main.ts のモデル差し替え（reject 経路）', () => {
       document.body.innerHTML = '<canvas id="view"></canvas><div id="ui"></div>';
       vi.resetModules();
       await import('./main');
-      // 差し替えの Promise が settle するまで待つ
-      await new Promise((r) => setTimeout(r, 300));
+      // 固定時間では待たない。まず期待する最終状態（scene があり手続き体が入っている）が
+      // 確定するまでポーリングし、次にマイクロタスクを流し切ってイベントループを 1 周させ、
+      // 未処理 reject の通知（マイクロタスクが空になった時点で発火）が出るなら
+      // 下の検証までに拾える状態にする
+      await vi.waitFor(
+        () => {
+          expect(hoisted.scene).not.toBeNull();
+          expect(hoisted.scene!.children.some((o) => o.name === 'body')).toBe(true);
+        },
+        { timeout: 15000 },
+      );
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
       const scene = hoisted.scene!;
       expect(scene).not.toBeNull();
       // モデルは入らず、手続き体は見えたまま
