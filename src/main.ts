@@ -36,13 +36,17 @@ scene.add(body.group);
 // 持ち込みモデル（CC0 の全身モデル）が読み込めたら、見た目をそちらに差し替える。
 // 手続き体は当たり判定の部品として残し、見た目だけ消す（レイは不可視のメッシュにも当たる）。
 // 読み込めなければ手続き体の見た目のまま続ける。
-void createImportedBody(DEFAULT_BODY).then((imported) => {
-  if (!imported) return;
-  body.group.traverse((o) => {
-    o.visible = false;
+void createImportedBody(DEFAULT_BODY)
+  .then((imported) => {
+    if (!imported) return;
+    body.group.traverse((o) => {
+      o.visible = false;
+    });
+    scene.add(imported.group);
+  })
+  .catch(() => {
+    // 読み込み中の想定外の失敗でも、手続き体の見た目のまま続ける
   });
-  scene.add(imported.group);
-});
 // 鏡にだけ映る抽象的な頭（一人称カメラには映らない）
 scene.add(createMirrorHead(DEFAULT_BODY, MIRROR_LAYER));
 

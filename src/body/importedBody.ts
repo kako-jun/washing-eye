@@ -72,7 +72,7 @@ export function poseSeatedBody(model: THREE.Object3D, params: BodyParams): THREE
     if ((o as THREE.Bone).isBone) bones.set(o.name, o as THREE.Bone);
   });
   const required = [
-    'pelvis', 'spine_01', 'Head',
+    'pelvis', 'spine_01', 'neck_01', 'Head',
     'thigh_l', 'calf_l', 'foot_l', 'ball_l', 'thigh_r', 'calf_r', 'foot_r', 'ball_r',
     'upperarm_l', 'lowerarm_l', 'hand_l', 'upperarm_r', 'lowerarm_r', 'hand_r',
     'middle_01_l', 'middle_01_r',
