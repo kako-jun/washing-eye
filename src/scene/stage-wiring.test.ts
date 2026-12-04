@@ -29,3 +29,77 @@ describe('浴室の組み立て（createStage）', () => {
     expect(camera.position.equals(EYE_POSITION)).toBe(true);
   });
 });
+
+describe('浴室の追加物（側壁・後壁・天井・窓・棚・手桶）', () => {
+  async function buildStage() {
+    // 床テクスチャ生成を含め、fillRect／strokeRect だけの ctx でも組み立てられる
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      fillRect: () => {},
+      strokeRect: () => {},
+    } as any);
+    const { createStage } = await import('./stage');
+    const stage = createStage(document.createElement('canvas'));
+    stage.scene.updateMatrixWorld(true);
+    return stage;
+  }
+
+  function worldPositions(stage: { scene: THREE.Scene }) {
+    const meshes: { obj: THREE.Object3D; pos: THREE.Vector3 }[] = [];
+    stage.scene.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        meshes.push({ obj: o, pos: o.getWorldPosition(new THREE.Vector3()) });
+      }
+    });
+    return meshes;
+  }
+
+  it('側壁・後壁・天井・窓・棚・手桶が scene に含まれ、背面は void でない', async () => {
+    const stage = await buildStage();
+    expect(stage.scene.background).not.toBeNull();
+    const meshes = worldPositions(stage);
+    const near = (x: number, y: number, z: number, tol = 0.05) =>
+      meshes.some(
+        ({ pos }) =>
+          Math.abs(pos.x - x) < tol && Math.abs(pos.y - y) < tol && Math.abs(pos.z - z) < tol,
+      );
+    expect(near(-2.0, 1.2, 0.2)).toBe(true); // 左の側壁
+    expect(near(2.3, 1.2, 0.2)).toBe(true); // 右の側壁
+    expect(near(0, 1.2, 2.2)).toBe(true); // 後ろの壁
+    expect(near(0, 2.4, 0)).toBe(true); // 天井
+    expect(near(0.68, 0.52, -1.08)).toBe(true); // 鏡の脇の棚
+    // 窓（左壁のガラスと枠のグループ）と手桶（円柱＋トーラスのグループ）がグループとしてある
+    const groups = stage.scene.children.filter((o) => (o as THREE.Group).isGroup);
+    const hasGroupAt = (x: number, y: number, z: number) =>
+      groups.some((g) => g.position.equals(new THREE.Vector3(x, y, z)));
+    expect(hasGroupAt(-1.98, 1.55, -0.5)).toBe(true); // 窓
+    expect(hasGroupAt(-0.55, -0.365, -0.52)).toBe(true); // 手桶
+    let hasTorus = false;
+    stage.scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh && (mesh.geometry as THREE.TorusGeometry).type === 'TorusGeometry') {
+        hasTorus = true;
+      }
+    });
+    expect(hasTorus).toBe(true); // 手桶の縁
+  });
+
+  it('追加物はすべてレイヤー 0 にあり、鏡の反射用カメラにも描かれる対象である', async () => {
+    const stage = await buildStage();
+    const { setupReflectionLayers } = await import('./layers');
+    const reflection = new THREE.PerspectiveCamera();
+    setupReflectionLayers(reflection);
+    let count = 0;
+    stage.scene.traverse((o) => {
+      if ((o as THREE.Mesh).isMesh) {
+        count++;
+        expect(o.layers.mask).toBe(1);
+        expect(o.layers.test(reflection.layers)).toBe(true);
+      }
+    });
+    expect(count).toBeGreaterThan(0);
+  });
+
+  it('床テクスチャ生成を含め、ctx のモックが fillRect／strokeRect のみでも createStage が例外なく完走する', async () => {
+    await expect(buildStage()).resolves.toBeDefined();
+  });
+});

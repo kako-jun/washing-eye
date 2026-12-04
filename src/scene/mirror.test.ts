@@ -257,3 +257,174 @@ describe('鏡に映る頭', () => {
     expect(ray.intersectObject(head, true)).toEqual([]);
   });
 });
+
+describe('鏡の 96 化と垂れ筋・結露（実寸 0.8×0.62）', () => {
+  function mirror62() {
+    return new Mirror({
+      center: new THREE.Vector3(0, 0.95, -1.145),
+      width: 0.8,
+      height: 0.62,
+      textureSize: 256,
+      updateEvery: 1,
+      multisample: 0,
+    });
+  }
+
+  function withImage() {
+    const ctx = fakeContext();
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as any);
+    const m = mirror62();
+    const lastImage = () =>
+      ctx.putImageData.mock.calls.at(-1)![0] as { data: Uint8ClampedArray };
+    return { m, ctx, lastImage };
+  }
+
+  it('実寸では fog の格子が cols=96、rows=74 になる', () => {
+    const m = mirror62();
+    expect(m.fog.cols).toBe(96);
+    expect(m.fog.rows).toBe(74);
+  });
+
+  it('96 化後も中心の水当てで sample(0.5, 0.5) が晴れ、四隅は曇ったまま', () => {
+    const m = mirror62();
+    for (let i = 0; i < 30; i++) m.clearAt(new THREE.Vector3(0, 0.95, -1.145), 0.12, 1, 1 / 60);
+    expect(m.fog.sample(0.5, 0.5)).toBe(0);
+    expect(m.fog.sample(0.02, 0.02)).toBe(1);
+    expect(m.fog.sample(0.98, 0.02)).toBe(1);
+    expect(m.fog.sample(0.02, 0.98)).toBe(1);
+    expect(m.fog.sample(0.98, 0.98)).toBe(1);
+  });
+
+  it('左端・右端・下端・上端ちょうど（u・v = 0／1）でも clearAt が効く', () => {
+    const c = new THREE.Vector3(0, 0.95, -1.145);
+    const cases: [THREE.Vector3, number, number][] = [
+      [new THREE.Vector3(c.x - 0.4, c.y, c.z), 0.001, 0.5], // 左端 u=0
+      [new THREE.Vector3(c.x + 0.4, c.y, c.z), 0.999, 0.5], // 右端 u=1
+      [new THREE.Vector3(c.x, c.y - 0.31, c.z), 0.5, 0.001], // 下端 v=0
+      [new THREE.Vector3(c.x, c.y + 0.31, c.z), 0.5, 0.999], // 上端 v=1
+    ];
+    for (const [point, u, v] of cases) {
+      const m = mirror62();
+      for (let i = 0; i < 30; i++) m.clearAt(point, 0.12, 1, 1 / 60);
+      expect(m.fog.sample(u, v)).toBeLessThan(1);
+    }
+  });
+
+  it('鏡の 1px 外の点では clearAt が効かない', () => {
+    const m = mirror62();
+    const cell = 0.8 / 96;
+    const outside = new THREE.Vector3(0 - 0.4 - cell, 0.95, -1.145);
+    for (let i = 0; i < 30; i++) m.clearAt(outside, 0.12, 1, 1 / 60);
+    expect(m.fog.coverage()).toBe(1);
+  });
+
+  it('垂れ筋: 上部を晴らすと下方向にだけ筋状に薄くなり、上方向は不変', () => {
+    const { m, lastImage } = withImage();
+    const { cols } = m.fog;
+    // v=0.7 付近を晴らす
+    const point = new THREE.Vector3(0, 0.95 + (0.7 - 0.5) * 0.62, -1.145);
+    for (let i = 0; i < 60; i++) m.clearAt(point, 0.12, 1, 1 / 60);
+    m.update(1); // 曇りの見た目を書き直す（垂れ筋が描かれる）
+    const { data } = lastImage();
+    const col = Math.floor(cols / 2);
+    const g = (row: number) => data[(row * cols + col) * 4 + 1];
+    // 晴れた所より十分上（画像の上の行）は曇ったまま
+    expect(g(2)).toBe(255);
+    // 晴れた所の下（画像の下の行）は筋状に薄くなるが、下限 0.3 は割らない
+    expect(g(38)).toBeLessThan(255);
+    expect(g(38)).toBeGreaterThanOrEqual(Math.round(0.3 * 255));
+  });
+
+  it('垂れ筋: 全曇り（g=255 均一）では画像が 1 画素も変わらない', () => {
+    const { m, lastImage } = withImage();
+    const before = Array.from(lastImage().data);
+    (m as any).upload();
+    expect(Array.from(lastImage().data)).toEqual(before);
+  });
+
+  it('垂れ筋を描いても fog のデータ（sample／coverage）は変わらない', () => {
+    const { m } = withImage();
+    const point = new THREE.Vector3(0, 0.95 + (0.7 - 0.5) * 0.62, -1.145);
+    for (let i = 0; i < 60; i++) m.clearAt(point, 0.12, 1, 1 / 60);
+    const coverageBefore = m.fog.coverage();
+    const samplesBefore = [m.fog.sample(0.5, 0.5), m.fog.sample(0.5, 0.3), m.fog.sample(0.1, 0.9)];
+    // 垂れ筋は upload（applyDrips）でだけ描かれる。update の再曇りと切り分けて upload を直接呼ぶ
+    (m as any).upload();
+    expect(m.fog.coverage()).toBe(coverageBefore);
+    expect([m.fog.sample(0.5, 0.5), m.fog.sample(0.5, 0.3), m.fog.sample(0.1, 0.9)]).toEqual(
+      samplesBefore,
+    );
+  });
+
+  describe('垂れ筋の境界（applyDrips を直接検証）', () => {
+    const COLS = 96;
+    const ROWS = 74;
+    function columnData(column: number[]): Uint8ClampedArray {
+      const data = new Uint8ClampedArray(COLS * ROWS * 4);
+      for (let p = 0; p < COLS * ROWS; p++) {
+        data[p * 4] = data[p * 4 + 1] = data[p * 4 + 2] = 255;
+        data[p * 4 + 3] = 255;
+      }
+      column.forEach((g, row) => {
+        const p = (row * COLS + 0) * 4;
+        data[p] = data[p + 1] = data[p + 2] = g;
+      });
+      return data;
+    }
+    const gAt = (data: Uint8ClampedArray, row: number) => data[(row * COLS + 0) * 4 + 1];
+
+    it('g=152 は垂れの発生源になるが、g=153（=0.6）ちょうどは発生源にならず下の筋に薄くされる', () => {
+      const m = mirror62();
+      // 先頭が真っ晴れ（carry が立つ）列で、2 行目が境界値
+      const d152 = columnData([0, 152]);
+      (m as any).applyDrips(d152);
+      expect(gAt(d152, 1)).toBe(152); // 発生源側は自分自身を薄くしない
+      const d153 = columnData([0, 153]);
+      (m as any).applyDrips(d153);
+      expect(gAt(d153, 1)).toBeLessThan(153); // 曇り側として筋に薄くされる
+      expect(gAt(d153, 1)).toBeGreaterThanOrEqual(Math.round(0.3 * 255));
+    });
+
+    it('carry が 0.03 を割り込む行からは薄くならない', () => {
+      const m = mirror62();
+      const data = columnData([0]); // 以後の行はすべて g=255
+      (m as any).applyDrips(data);
+      expect(gAt(data, 15)).toBeLessThan(255); // carry ≈ 0.034 > 0.03
+      expect(gAt(data, 16)).toBe(255); // carry ≈ 0.0296 ≤ 0.03
+    });
+  });
+
+  it('結露 droplet の opacity は update 後に 0.38 × coverage() になる', () => {
+    // arc を持つ ctx（結露テクスチャが作られる環境）
+    const ctx = {
+      createImageData: (w: number, h: number) => ({
+        data: new Uint8ClampedArray(w * h * 4),
+        width: w,
+        height: h,
+      }),
+      putImageData: vi.fn(),
+      beginPath: () => {},
+      arc: () => {},
+      fill: () => {},
+      fillRect: () => {},
+      fillStyle: '',
+    };
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx as any);
+    const m = mirror62();
+    const dropletMat = (m as any).dropletMat as THREE.MeshBasicMaterial | null;
+    expect(dropletMat).not.toBeNull();
+    m.update(0.016);
+    expect(dropletMat!.opacity).toBeCloseTo(0.38 * m.fog.coverage(), 10);
+    for (let i = 0; i < 30; i++) m.clearAt(new THREE.Vector3(0, 0.95, -1.145), 0.12, 1, 1 / 60);
+    m.update(0.016);
+    expect(m.fog.coverage()).toBeLessThan(1);
+    expect(dropletMat!.opacity).toBeCloseTo(0.38 * m.fog.coverage(), 10);
+  });
+
+  it('ctx が arc を持たず droplet が作られない環境では、update で opacity 経路ごと無事に省略される', () => {
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(fakeContext() as any);
+    const m = mirror62();
+    expect((m as any).dropletMat).toBeNull();
+    expect(() => m.update(0.016)).not.toThrow();
+  });
+});
