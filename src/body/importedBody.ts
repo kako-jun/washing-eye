@@ -1,0 +1,265 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { BodyParams } from './params';
+import { bodyJoints } from './createBody';
+import { createToonMaterial } from '../scene/toon';
+import { createOutlineMaterial } from '../scene/outline';
+
+export interface ImportedBody {
+  group: THREE.Group;
+  dispose(): void;
+}
+
+/**
+ * 持ち込みモデル（Quaternius「Universal Base Characters」の Superhero Male、CC0）の置き場所。
+ * 出典とライセンスは public/models/QUATERNIUS-LICENSE.txt と README を参照。
+ */
+export const IMPORTED_BODY_URL = `${import.meta.env.BASE_URL}models/superhero-male.glb`;
+
+/** 体のメッシュの名前（目と眉は別のメッシュになっている） */
+const BODY_MESH_NAME = 'SuperHero_Male';
+
+const worldPos = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+
+/**
+ * bone の向きを、child の位置が target（ワールド座標）を向くように回す。
+ * 関節の位置そのものは骨の長さで決まるので、target は「狙う先」として使う。
+ */
+export function aimBoneAt(
+  root: THREE.Object3D,
+  bone: THREE.Bone,
+  child: THREE.Object3D,
+  target: THREE.Vector3,
+): void {
+  root.updateMatrixWorld(true);
+  const bp = worldPos(bone);
+  const cur = worldPos(child).sub(bp);
+  if (cur.lengthSq() < 1e-10) return;
+  cur.normalize();
+  const want = target.clone().sub(bp);
+  if (want.lengthSq() < 1e-10) return;
+  want.normalize();
+  const rot = new THREE.Quaternion().setFromUnitVectors(cur, want);
+  const boneWorldQ = bone.getWorldQuaternion(new THREE.Quaternion());
+  const parentWorldQ = bone.parent!.getWorldQuaternion(new THREE.Quaternion());
+  bone.quaternion.copy(parentWorldQ.invert().multiply(rot.multiply(boneWorldQ)));
+  bone.updateMatrixWorld(true);
+}
+
+/** bone をワールド座標の軸まわりに回す */
+export function rotateBoneAroundWorldAxis(
+  root: THREE.Object3D,
+  bone: THREE.Bone,
+  axisWorld: THREE.Vector3,
+  angle: number,
+): void {
+  root.updateMatrixWorld(true);
+  const rot = new THREE.Quaternion().setFromAxisAngle(axisWorld.clone().normalize(), angle);
+  const boneWorldQ = bone.getWorldQuaternion(new THREE.Quaternion());
+  const parentWorldQ = bone.parent!.getWorldQuaternion(new THREE.Quaternion());
+  bone.quaternion.copy(parentWorldQ.invert().multiply(rot.multiply(boneWorldQ)));
+  bone.updateMatrixWorld(true);
+}
+
+/**
+ * 持ち込みモデルに腰掛けた姿勢を付けて、ゲームの座標系（座面中央が原点、正面 -Z）に置く。
+ * 必要な骨が見つからなければ null を返す。
+ * 頭は一人称カメラの中に入るので、骨ごと潰して見せない（鏡の頭は従来の抽象的な頭が担う）。
+ */
+export function poseSeatedBody(model: THREE.Object3D, params: BodyParams): THREE.Group | null {
+  const bones = new Map<string, THREE.Bone>();
+  model.traverse((o) => {
+    if ((o as THREE.Bone).isBone) bones.set(o.name, o as THREE.Bone);
+  });
+  const required = [
+    'pelvis', 'spine_01', 'Head',
+    'thigh_l', 'calf_l', 'foot_l', 'ball_l', 'thigh_r', 'calf_r', 'foot_r', 'ball_r',
+    'upperarm_l', 'lowerarm_l', 'hand_l', 'upperarm_r', 'lowerarm_r', 'hand_r',
+    'middle_01_l', 'middle_01_r',
+  ];
+  for (const name of required) if (!bones.has(name)) return null;
+  const bone = (name: string) => bones.get(name)!;
+
+  const group = new THREE.Group();
+  group.name = 'imported-body';
+  group.add(model);
+  // モデルは +Z が正面。ゲームの正面（-Z）へ向ける（モデルの左手はゲームでも左側に来る）
+  group.rotation.y = Math.PI;
+  group.updateMatrixWorld(true);
+
+  // 大きさは太ももの長さで手続き体の関節に合わせる
+  const jointsL = bodyJoints(params, -1);
+  const jointsR = bodyJoints(params, 1);
+  const thighLen = worldPos(bone('thigh_l')).distanceTo(worldPos(bone('calf_l')));
+  if (thighLen < 1e-6) return null;
+  group.scale.setScalar(jointsL.hip.distanceTo(jointsL.knee) / thighLen);
+  group.updateMatrixWorld(true);
+
+  // 腰を手続き体の腰の位置へ。ただし前後は 7cm 後ろにずらす。
+  // このモデルは手続き体より胴が厚く、そのまま置くと胸の前面が当たり判定より
+  // 約 8cm 前に出て、泡やスポンジが胸に埋まってしまう。ずらすことで
+  // 胸・腹・尻の前面が当たり判定の胴とほぼ重なる（関節は後段の狙い付けで合わせ直す）。
+  const pelvisTarget = new THREE.Vector3(0, jointsL.hip.y, jointsL.hip.z + 0.07);
+  group.position.add(pelvisTarget.sub(worldPos(bone('pelvis'))));
+  group.updateMatrixWorld(true);
+
+  // 背骨を少し前傾させる（手続き体の胴の傾きに合わせ、一人称で膝の上が見えるように）
+  rotateBoneAroundWorldAxis(group, bone('spine_01'), new THREE.Vector3(1, 0, 0), -0.1);
+
+  for (const [suffix, joints] of [
+    ['l', jointsL],
+    ['r', jointsR],
+  ] as const) {
+    // 脚: 膝・足首を手続き体の関節へ向け、足はつま先を前下へ
+    aimBoneAt(group, bone(`thigh_${suffix}`), bone(`calf_${suffix}`), joints.knee);
+    aimBoneAt(group, bone(`calf_${suffix}`), bone(`foot_${suffix}`), joints.ankle);
+    const toeTarget = worldPos(bone(`foot_${suffix}`)).add(new THREE.Vector3(0, -0.05, -0.12));
+    aimBoneAt(group, bone(`foot_${suffix}`), bone(`ball_${suffix}`), toeTarget);
+
+    // 腕: 肘・手首を手続き体の関節へ向け、手は指先を前下へ（膝の上に置く手）
+    aimBoneAt(group, bone(`upperarm_${suffix}`), bone(`lowerarm_${suffix}`), joints.elbow);
+    aimBoneAt(group, bone(`lowerarm_${suffix}`), bone(`hand_${suffix}`), joints.wrist);
+    const gameSide = suffix === 'l' ? -1 : 1;
+    const fingerDir = new THREE.Vector3(-gameSide * 0.06, -0.3, -1).normalize();
+    const handTarget = worldPos(bone(`hand_${suffix}`)).addScaledVector(fingerDir, 0.1);
+    aimBoneAt(group, bone(`hand_${suffix}`), bone(`middle_01_${suffix}`), handTarget);
+
+    curlFingers(group, bones, suffix);
+  }
+
+  // 頭は一人称カメラの中にあるので見せない（鏡には従来の抽象的な頭が映る）。
+  // 潰す位置は首の付け根の内側にする。付け根で潰すと皺寄った頭皮がカメラの目の前に
+  // 来て顔のように見え、深く沈めると首の皮が膜のように伸びてしまうため。
+  const head = bone('Head');
+  group.updateMatrixWorld(true);
+  const sinkTarget = worldPos(bone('neck_01')).add(new THREE.Vector3(0, -0.04, 0.01));
+  const parentInv = head.parent!.matrixWorld.clone().invert();
+  head.position.copy(sinkTarget.applyMatrix4(parentInv));
+  head.scale.setScalar(0.001);
+
+  group.updateMatrixWorld(true);
+  return group;
+}
+
+/** 指を軽く曲げる。手のひら側は親指の付け根の位置から判定する */
+function curlFingers(
+  root: THREE.Object3D,
+  bones: Map<string, THREE.Bone>,
+  suffix: 'l' | 'r',
+): void {
+  const bone = (name: string) => bones.get(name);
+  const hand = bone(`hand_${suffix}`);
+  const index = bone(`index_01_${suffix}`);
+  const pinky = bone(`pinky_01_${suffix}`);
+  const middle = bone(`middle_01_${suffix}`);
+  const thumbBase = bone(`thumb_01_${suffix}`);
+  if (!hand || !index || !pinky || !middle || !thumbBase) return;
+
+  const handPos = worldPos(hand);
+  const fingerDir = worldPos(middle).sub(handPos).normalize();
+  const lateral = worldPos(index).sub(worldPos(pinky)).normalize();
+  // 手のひら側を向く法線（親指の付け根は手のひら側に付いている）
+  const palm = new THREE.Vector3().crossVectors(lateral, fingerDir).normalize();
+  if (palm.dot(worldPos(thumbBase).sub(handPos)) < 0) palm.negate();
+
+  const curl = (prefix: string, angles: number[]) => {
+    for (let seg = 1; seg <= 3; seg++) {
+      const b = bone(`${prefix}_0${seg}_${suffix}`);
+      const child = bone(`${prefix}_0${seg + 1}_${suffix}`) ?? bone(`${prefix}_04_leaf_${suffix}`);
+      if (!b || !child) continue;
+      const segDir = worldPos(child).sub(worldPos(b)).normalize();
+      const axis = new THREE.Vector3().crossVectors(segDir, palm);
+      if (axis.lengthSq() < 1e-6) continue;
+      rotateBoneAroundWorldAxis(root, b, axis.normalize(), angles[seg - 1]);
+    }
+  };
+  for (const finger of ['index', 'middle', 'ring', 'pinky']) curl(finger, [0.3, 0.4, 0.35]);
+  curl('thumb', [0.2, 0.25, 0.2]);
+}
+
+/**
+ * 読み込んだモデルに、ゲームの肌マテリアル（トゥーン＋輪郭線）を着せる。
+ * 体のメッシュが見つからなければ null を返す。
+ * 目・眉などの小物メッシュは隠す（頭そのものはポーズ付けで潰す）。
+ */
+export function dressImportedModel(
+  model: THREE.Object3D,
+  params: BodyParams,
+): { body: THREE.SkinnedMesh; dispose(): void } | null {
+  const skin = createToonMaterial({
+    color: params.skinColor,
+    rimColor: 0xd6ecff,
+    rimStrength: 0.42,
+  });
+  const outlineMaterial = createOutlineMaterial(params.outlineColor, 0.0035);
+
+  let bodyMesh: THREE.SkinnedMesh | null = null;
+  model.traverse((o) => {
+    const mesh = o as THREE.SkinnedMesh;
+    if (!mesh.isSkinnedMesh) return;
+    if (mesh.name === BODY_MESH_NAME) bodyMesh = mesh;
+    else mesh.visible = false; // 目・眉などの小物は出さない
+  });
+  if (!bodyMesh) {
+    skin.dispose();
+    outlineMaterial.dispose();
+    return null;
+  }
+  const body: THREE.SkinnedMesh = bodyMesh;
+  body.material = skin;
+  body.frustumCulled = false;
+  body.raycast = () => {};
+
+  // 輪郭線は同じ骨で動くスキンメッシュとして重ねる
+  const outline = new THREE.SkinnedMesh(body.geometry, outlineMaterial);
+  outline.bind(body.skeleton, body.bindMatrix);
+  outline.frustumCulled = false;
+  outline.raycast = () => {};
+  body.parent?.add(outline);
+
+  return {
+    body,
+    dispose() {
+      body.skeleton?.dispose();
+      skin.dispose();
+      outlineMaterial.dispose();
+    },
+  };
+}
+
+/**
+ * 持ち込みモデルを読み込み、ゲームの肌マテリアル（トゥーン＋輪郭線）を着せて姿勢を付ける。
+ * 読み込みや骨の確認に失敗したら null を返し、呼び出し側は手続き体のまま続ける。
+ */
+export async function createImportedBody(
+  params: BodyParams,
+  url: string = IMPORTED_BODY_URL,
+): Promise<ImportedBody | null> {
+  let model: THREE.Object3D;
+  try {
+    model = (await new GLTFLoader().loadAsync(url)).scene;
+  } catch {
+    return null;
+  }
+
+  const dressed = dressImportedModel(model, params);
+  if (!dressed) return null;
+  const group = poseSeatedBody(model, params);
+  if (!group) {
+    dressed.dispose();
+    return null;
+  }
+
+  return {
+    group,
+    dispose() {
+      const geometries = new Set<THREE.BufferGeometry>();
+      group.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.isMesh || (mesh as THREE.SkinnedMesh).isSkinnedMesh) geometries.add(mesh.geometry);
+      });
+      geometries.forEach((g) => g.dispose());
+      dressed.dispose();
+    },
+  };
+}
