@@ -282,3 +282,78 @@ describe('Foam.update', () => {
     }
   });
 });
+
+describe('Foam の色味（instanceColor）', () => {
+  const colorAt = (foam: Foam, i: number) => {
+    const c = new THREE.Color();
+    foam.mesh.getColorAt(i, c);
+    return c;
+  };
+
+  /** 泡ごとの tint を変えるための乱数キュー（add は [target, phase, tintR, tintG] の順に引く） */
+  function queueRandom(values: number[]) {
+    const queue = [...values];
+    // beforeEach で既に spy 化されているので、その mock の実装を差し替える
+    if (!vi.isMockFunction(Math.random)) vi.spyOn(Math, 'random');
+    vi.mocked(Math.random).mockImplementation(() =>
+      queue.length > 0 ? queue.shift()! : 0.5,
+    );
+  }
+
+  it('add すると instanceColor が作られ、tint が R∈[0.9,1.0]、G∈[0.95,1.0]、B=1 の範囲に入る', () => {
+    const foam = new Foam(8);
+    foam.add(v(0), UP, 0.1);
+    expect(foam.mesh.instanceColor).not.toBeNull();
+    const c = colorAt(foam, 0);
+    expect(c.r).toBeGreaterThanOrEqual(0.9);
+    expect(c.r).toBeLessThanOrEqual(1.0);
+    expect(c.g).toBeGreaterThanOrEqual(0.95);
+    expect(c.g).toBeLessThanOrEqual(1.0);
+    expect(c.b).toBe(1);
+  });
+
+  it('中間の泡が消えて swap-remove で詰め直された後も、残った泡の色はその泡自身の tint と一致する', () => {
+    const foam = new Foam(8);
+    // キューは Foam 生成後に差す（生成時のマテリアル作りでも乱数が引かれるため）
+    queueRandom([
+      0.5, 0.5, 0, 0, // 泡0: tint (0.9, 0.95, 1)
+      0.5, 0.5, 0.5, 0.5, // 泡1: tint (0.95, 0.975, 1)
+      0.5, 0.5, 1, 1, // 泡2: tint (1, 1, 1)
+    ]);
+    foam.add(v(0), UP, 0.1);
+    foam.add(v(10), UP, 0.1);
+    foam.add(v(20), UP, 0.1);
+    // 中間の泡1 だけを消す（target を消滅条件未満にする）
+    (foam as any).target[1] = 0;
+    foam.update(0.016);
+    expect(foam.active).toBe(2);
+    const c0 = colorAt(foam, 0);
+    expect(c0.r).toBeCloseTo(0.9, 6);
+    expect(c0.g).toBeCloseTo(0.95, 6);
+    // 末尾だった泡2 がスロット 1 に詰められ、その色も泡2 自身の tint のまま
+    const c1 = colorAt(foam, 1);
+    expect(c1.r).toBeCloseTo(1, 6);
+    expect(c1.g).toBeCloseTo(1, 6);
+    expect(c1.b).toBe(1);
+  });
+
+  it('上限時の最古上書きでも色が新しい泡の tint に更新され、update 後に instanceColor.needsUpdate が立つ', () => {
+    const foam = new Foam(2);
+    queueRandom([
+      0.5, 0.5, 0, 0, // 泡A: tint (0.9, 0.95, 1)
+      0.5, 0.5, 0.5, 0.5, // 泡B: tint (0.95, 0.975, 1)
+      0.5, 0.5, 1, 1, // 泡C: tint (1, 1, 1)
+    ]);
+    foam.add(v(0), UP, 0.1);
+    foam.update(0.1); // clock を進めて A を最古にする
+    foam.add(v(10), UP, 0.1);
+    foam.update(0.1);
+    const versionBefore = foam.mesh.instanceColor!.version;
+    foam.add(v(20), UP, 0.1); // 上限到達: 最古の A（スロット 0）を C で上書き
+    const c = colorAt(foam, 0);
+    expect(c.r).toBeCloseTo(1, 6);
+    expect(c.g).toBeCloseTo(1, 6);
+    foam.update(0.016);
+    expect(foam.mesh.instanceColor!.version).toBeGreaterThan(versionBefore);
+  });
+});

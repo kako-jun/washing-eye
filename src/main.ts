@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import './ui/style.css';
 import { MIRROR_PLACEMENT, createStage, watchPixelRatio } from './scene/stage';
+import { BATH_STEAM_EMITTER, createBath } from './scene/bath';
 import { Mirror } from './scene/mirror';
 import { MIRROR_LAYER } from './scene/layers';
 import { createMirrorHead } from './body/head';
 import { createBody } from './body/createBody';
+import { createImportedBody } from './body/importedBody';
 import { DEFAULT_BODY } from './body/params';
 import { Foam } from './foam/foam';
 import { LookController } from './input/look';
@@ -31,6 +33,20 @@ const { scene, camera, renderer } = stage;
 // 体（BodyParams を差し替えれば別の体になる）
 const body = createBody(DEFAULT_BODY);
 scene.add(body.group);
+// 持ち込みモデル（CC0 の全身モデル）が読み込めたら、見た目をそちらに差し替える。
+// 手続き体は当たり判定の部品として残し、見た目だけ消す（レイは不可視のメッシュにも当たる）。
+// 読み込めなければ手続き体の見た目のまま続ける。
+void createImportedBody(DEFAULT_BODY)
+  .then((imported) => {
+    if (!imported) return;
+    body.group.traverse((o) => {
+      o.visible = false;
+    });
+    scene.add(imported.group);
+  })
+  .catch(() => {
+    // 読み込み中の想定外の失敗でも、手続き体の見た目のまま続ける
+  });
 // 鏡にだけ映る抽象的な頭（一人称カメラには映らない）
 scene.add(createMirrorHead(DEFAULT_BODY, MIRROR_LAYER));
 
@@ -43,6 +59,10 @@ const mirror = new Mirror({
 });
 scene.add(mirror.group);
 
+// 浴槽まわり（湯面・湯面の泡・蛇口）。ゲームの状態は持たない見た目だけ
+const bath = createBath();
+scene.add(bath.group);
+
 // スマホでは泡の上限を下げて軽く保つ
 const foam = new Foam(isTouch ? 600 : 1000);
 scene.add(foam.mesh);
@@ -50,7 +70,8 @@ scene.add(foam.mesh);
 const sponge = new Sponge();
 scene.add(sponge.group);
 
-const steam = new Steam(isTouch ? 50 : 70);
+// 湯気は湯の上からも立ちのぼる
+const steam = new Steam(isTouch ? 60 : 84, { emitters: [BATH_STEAM_EMITTER] });
 scene.add(steam.points);
 
 // 固定シャワー: ヘッドは上に固定、視線の中心に当てる
@@ -155,6 +176,8 @@ showStartScreen(
 const onResize = () => {
   stage.resize();
   steam.setViewportHeight(renderer.domElement.height, camera.fov);
+  shower.setViewportHeight(renderer.domElement.height, camera.fov);
+  handShower.setViewportHeight(renderer.domElement.height, camera.fov);
 };
 window.addEventListener('resize', onResize);
 watchPixelRatio(window, onResize);
@@ -206,6 +229,7 @@ renderer.setAnimationLoop((time: number) => {
   for (const r of rinseTargets(water)) foam.rinse(r.point, RINSE_RADIUS, 2.6 * r.flow, dt);
   for (const m of mirrorTargets(water)) mirror.clearAt(m.point, MIRROR_CLEAR_RADIUS, m.flow, dt);
   foam.update(dt);
+  bath.update(dt);
   mirror.update(dt);
   const flow = waterLevel(water);
 
