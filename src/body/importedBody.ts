@@ -313,8 +313,27 @@ export async function createImportedBody(
         // modelResources が、体の骨格・肌・輪郭マテリアルは dressedBody が担当する。
         // 輪郭メッシュは体のジオメトリを共有するが、modelResources 側は Set で
         // 一意化済みなので二重解放にならない。体の骨格は skipSkeleton で除く。
-        dressedBody.dispose();
-        modelResources.dispose(dressedBody.body.skeleton ?? undefined);
+        // 片方の解放が投げてももう一方は必ず走らせ、最初に投げられた例外は
+        // 握りつぶさずに両方の解放を終えてから再スローする（2つ目が投げても
+        // 最初の例外を保持し、バグを覆い隠さない）。
+        const skeleton = dressedBody.body.skeleton ?? undefined;
+        let firstError: unknown;
+        let hasError = false;
+        try {
+          dressedBody.dispose();
+        } catch (e) {
+          firstError = e;
+          hasError = true;
+        }
+        try {
+          modelResources.dispose(skeleton);
+        } catch (e) {
+          if (!hasError) {
+            firstError = e;
+            hasError = true;
+          }
+        }
+        if (hasError) throw firstError;
       },
     };
     return result;
