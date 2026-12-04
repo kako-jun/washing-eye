@@ -1,5 +1,5 @@
 import type * as THREE from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Steam, activeShare, steamWind } from './steam';
 
 const seedAttr = (s: Steam) => s.points.geometry.getAttribute('aSeed') as THREE.BufferAttribute;
@@ -148,5 +148,79 @@ describe('湯気の量と立ちのぼり方（水の出方による違い）', (
       s.update(1 / 60);
     }
     expect(alpha(s, n - 1)).toBeLessThan(justAfter * 0.1);
+  });
+});
+
+describe('湯気の発生源（emitter）の振り分け', () => {
+  const EMITTER = { x: 10, z: 20, y: 5, radiusX: 0.1, radiusZ: 0.1, share: 0.45 };
+
+  /**
+   * Math.random を決定論化する。コンストラクタの respawn は粒ごとに
+   * [寿命の引数, roll, 位置×3, 速さ, 種] の 7 回乱数を引くので、2 番目だけ roll として差し替える。
+   * それ以外は 0.5 固定（発生位置は範囲の中心になる）。
+   */
+  function withRolls(rolls: number[], fn: () => void) {
+    let call = 0;
+    const spy = vi.spyOn(Math, 'random').mockImplementation(() => {
+      const idx = call++;
+      if (idx % 7 === 1) return rolls[Math.floor(idx / 7)] ?? 0.99;
+      return 0.5;
+    });
+    try {
+      fn();
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  const posOf = (s: Steam, i: number) => {
+    const p = s.points.geometry.getAttribute('position').array as Float32Array;
+    return { x: p[i * 3], y: p[i * 3 + 1], z: p[i * 3 + 2] };
+  };
+
+  it('roll < share の粒は emitter の範囲内に生まれる', () => {
+    withRolls([0.44], () => {
+      const s = new Steam(1, { emitters: [EMITTER] });
+      const p = posOf(s, 0);
+      expect(Math.abs(p.x - EMITTER.x)).toBeLessThanOrEqual(EMITTER.radiusX);
+      expect(Math.abs(p.z - EMITTER.z)).toBeLessThanOrEqual(EMITTER.radiusZ);
+      expect(p.y).toBeGreaterThanOrEqual(EMITTER.y);
+      expect(p.y).toBeLessThanOrEqual(EMITTER.y + 0.25 + 0.6);
+    });
+  });
+
+  it('roll = share ちょうどでは emitter から生まれない', () => {
+    withRolls([0.45], () => {
+      const s = new Steam(1, { emitters: [EMITTER] });
+      const p = posOf(s, 0);
+      expect(Math.abs(p.x - EMITTER.x)).toBeGreaterThan(EMITTER.radiusX);
+    });
+  });
+
+  it('roll ≥ share の粒は従来配置（中心まわりの円環）から生まれる', () => {
+    withRolls([0.9], () => {
+      const s = new Steam(1, { emitters: [EMITTER] });
+      const p = posOf(s, 0);
+      // 乱数 0.5 固定の従来配置: 角度 π、半径 1.0 → (-1, 0.5, -0.3)
+      expect(p.x).toBeCloseTo(-1, 6);
+      expect(p.y).toBeCloseTo(0.5, 6);
+      expect(p.z).toBeCloseTo(-0.3, 6);
+    });
+  });
+
+  it('share=0 の emitter からは 1 粒も生まれず、share=1 の emitter からは全粒生まれる', () => {
+    withRolls([0, 0.5, 0.99], () => {
+      const s = new Steam(3, { emitters: [{ ...EMITTER, share: 0 }] });
+      for (let i = 0; i < 3; i++) {
+        expect(Math.abs(posOf(s, i).x - EMITTER.x)).toBeGreaterThan(EMITTER.radiusX);
+      }
+    });
+    withRolls([0, 0.5, 0.99], () => {
+      const s = new Steam(3, { emitters: [{ ...EMITTER, share: 1 }] });
+      for (let i = 0; i < 3; i++) {
+        expect(Math.abs(posOf(s, i).x - EMITTER.x)).toBeLessThanOrEqual(EMITTER.radiusX);
+        expect(Math.abs(posOf(s, i).z - EMITTER.z)).toBeLessThanOrEqual(EMITTER.radiusZ);
+      }
+    });
   });
 });
