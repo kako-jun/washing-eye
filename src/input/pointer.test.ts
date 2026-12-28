@@ -623,6 +623,27 @@ describe('PointerInput 手持ちシャワーを止めたときの目印', () => 
     expect(hit!.point.x).toBeCloseTo(worldX(60), 6);
   });
 
+  it('pointermove が無いまま pointerup の位置がずれても、目印は離した位置に戻る（up 自身の座標を使う）', () => {
+    tools.set('handShower');
+    fire('pointerdown', { id: 1, x: 40, y: ON, pointerType: 'mouse' });
+    fire('pointermove', { id: 1, x: 50, y: ON, pointerType: 'mouse' });
+    // move を挟まず、離した位置だけが 70 へずれる（合成イベント等）
+    fire('pointerup', { id: 1, x: 70, y: ON, pointerType: 'mouse' });
+    const [hit, spraying] = cb.onAim.mock.calls.at(-1)!;
+    expect(spraying).toBe(false);
+    expect(hit!.point.x).toBeCloseTo(worldX(70), 6);
+    expect((input as any).lastX).toBe(70);
+    expect((input as any).mouseAt).toEqual({ x: 70, y: ON });
+  });
+
+  it('pointerup の位置で体の外を離すと、目印は null（最後の move の位置へは戻らない）', () => {
+    tools.set('handShower');
+    fire('pointerdown', { id: 1, x: ON, y: ON, pointerType: 'mouse' });
+    fire('pointermove', { id: 1, x: ON, y: ON, pointerType: 'mouse' });
+    fire('pointerup', { id: 1, x: OFF, y: OFF, pointerType: 'mouse' });
+    expect(cb.onAim).toHaveBeenLastCalledWith(null, false);
+  });
+
   it('マウスで体の外へ動かしてから水を止めると、目印は null（消える）', () => {
     tools.set('handShower');
     fire('pointerdown', { id: 1, x: ON, y: ON, pointerType: 'mouse' });

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createToolBridge, createToolControl, type ToolBridge, type ToolControl } from './tool-control';
 import { createHud, type Hud } from './ui/hud';
+import { createToolState } from './input/tool';
 
 let root: HTMLDivElement;
 let hud: Hud;
@@ -129,6 +130,28 @@ describe('道具の持ち替えと固定シャワーの配線', () => {
     expect(pointer.cancel).not.toHaveBeenCalled();
   });
 
+  it('Space を押したまま dispose すると、固定シャワーが止まる（キーを離す前に後始末しても水が出たままにならない）', () => {
+    key('keydown', 'Space');
+    expect(fixedOn()).toBe(true);
+    fixedShower.setOn.mockClear();
+    control.dispose();
+    expect(fixedShower.setOn).toHaveBeenCalledWith(false);
+    expect(showerButton().classList.contains('is-on')).toBe(false);
+    expect(control.showerInput.on).toBe(false);
+  });
+
+  it('dispose すると接続口が解除され、HUD のボタン経由でも道具が持ち替わらなくなる', () => {
+    key('keydown', 'Digit2');
+    expect(bridge.getTool()).toBe('handShower');
+    control.dispose();
+    // 解除後はつないでいない接続口と同じ: getTool は最初の道具、onTool は何もしない
+    expect(bridge.getTool()).toBe('sponge');
+    bridge.onTool('sponge');
+    expect(control.tools.current).toBe('handShower');
+    toolButton('sponge').click();
+    expect(control.tools.current).toBe('handShower');
+  });
+
   it('接続口の getTool は持ち替えに追従する（PointerInput に渡すもの）', () => {
     expect(bridge.getTool()).toBe('sponge');
     key('keydown', 'Digit2');
@@ -144,5 +167,20 @@ describe('道具の接続口', () => {
     expect(b.getTool()).toBe('sponge');
     expect(() => b.onTool('handShower')).not.toThrow();
     expect(b.getTool()).toBe('sponge');
+  });
+
+  it('detach は、つないだ ToolState 本人のときだけ解除する（別の状態を渡しても接続は残る）', () => {
+    const b = createToolBridge();
+    const mine = createToolState(() => {});
+    const other = createToolState(() => {});
+    b.attach(mine);
+    b.detach(other);
+    b.onTool('handShower');
+    expect(mine.current).toBe('handShower');
+    expect(b.getTool()).toBe('handShower');
+    b.detach(mine);
+    expect(b.getTool()).toBe('sponge');
+    b.onTool('sponge');
+    expect(mine.current).toBe('handShower');
   });
 });

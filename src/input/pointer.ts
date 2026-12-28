@@ -222,18 +222,31 @@ export class PointerInput {
     this.lastHit.copy(hit.point);
   }
 
-  /** pointerup / pointercancel / lostpointercapture の共通の後始末（同じポインターで 2 回目以降は何もしない） */
+  /**
+   * pointerup / pointercancel / lostpointercapture の共通の後始末（同じポインターで 2 回目以降は何もしない）。
+   * 目印の位置の仕様:
+   * - pointerup / pointercancel は離した位置（clientX / clientY）をイベント自身が持つので、
+   *   直前に pointermove が無く位置がずれていても（合成イベント等）、離した位置を使う
+   * - lostpointercapture は座標が 0,0 で届くことがあるため、その経路だけ最後に動かした位置を使う
+   */
   private end = (e: PointerEvent) => {
     if (e.pointerId !== this.pointerId) return;
     const wasSpraying = this.mode === 'spray';
+    const fromRelease = e.type === 'pointerup' || e.type === 'pointercancel';
+    const aimX = fromRelease ? e.clientX : this.lastX;
+    const aimY = fromRelease ? e.clientY : this.lastY;
+    if (fromRelease) {
+      this.lastX = aimX;
+      this.lastY = aimY;
+      if (e.pointerType === 'mouse') this.mouseAt = { x: aimX, y: aimY };
+    }
     this.stop();
     if (e.pointerType !== 'mouse') {
       // タッチ・ペンは指が離れたら目印を消す
       this.clearHover();
     } else if (wasSpraying) {
-      // マウスはホバーが続くので、当て先の目印を「水を出していない」控えめな表示に戻す。
-      // 位置は最後に動かした位置を使う（lostpointercapture などは座標が 0,0 で届くことがあるため）
-      this.cb.onAim?.(this.hitAt(this.lastX, this.lastY), false);
+      // マウスはホバーが続くので、当て先の目印を「水を出していない」控えめな表示に戻す
+      this.cb.onAim?.(this.hitAt(aimX, aimY), false);
     }
   };
 
