@@ -157,9 +157,12 @@ describe('HUD 道具の切り替え', () => {
     [...root.querySelectorAll('.guide dt')].find((dt) => dt.textContent === term)?.nextElementSibling
       ?.textContent ?? null;
 
-  it('最初はスポンジが選ばれ、固定シャワーは使える（押せない理由の文は hidden）', () => {
+  it('最初はスポンジが選ばれ、固定シャワーは使える（押せない理由の文は visually-hidden のみで、hidden は付かない）', () => {
     hud();
-    expect(root.querySelector<HTMLElement>('.visually-hidden')!.hidden).toBe(true);
+    const reason = root.querySelector<HTMLElement>('.visually-hidden')!;
+    expect(reason.hidden).toBe(false);
+    expect(reason.hasAttribute('hidden')).toBe(false);
+    expect(showerButton().hasAttribute('aria-describedby')).toBe(false);
     expect(pressed('sponge')).toBe('true');
     expect(pressed('handShower')).toBe('false');
     expect(showerButton().disabled).toBe(false);
@@ -199,10 +202,14 @@ describe('HUD 道具の切り替え', () => {
     const reason = document.getElementById(id)!;
     expect(reason.textContent).toContain('手持ちシャワーの間は使えません');
     expect(reason.hidden).toBe(false); // 参照している間は読み上げの対象
+    expect(reason.classList.contains('visually-hidden')).toBe(true); // 画面には出さない
     h.setTool('sponge');
     expect(showerButton().hasAttribute('title')).toBe(false);
     expect(showerButton().hasAttribute('aria-describedby')).toBe(false);
-    expect(reason.hidden).toBe(true); // 参照していない間は hidden
+    // 参照していない間も hidden は付けない: 隠し方は visually-hidden に一本化し、
+    // 読み上げの対象かどうかは aria-describedby の有無だけで決まる
+    expect(reason.hidden).toBe(false);
+    expect(reason.hasAttribute('hidden')).toBe(false);
   });
 
   it('操作方法を data-mode に出す（切り替えパネルの幅に合わせて案内の幅を変えるため）', () => {

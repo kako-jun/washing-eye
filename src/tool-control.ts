@@ -30,6 +30,8 @@ export interface ToolBridge {
   readonly getTool: () => Tool;
   /** ToolState につなぐ（createToolControl が呼ぶ） */
   attach(tools: ToolState): void;
+  /** つないだ ToolState との接続を解除する（createToolControl の dispose が呼ぶ）。別の ToolState につなぎ直されていたら何もしない */
+  detach(tools: ToolState): void;
 }
 
 export function createToolBridge(): ToolBridge {
@@ -40,6 +42,10 @@ export function createToolBridge(): ToolBridge {
     getTool: () => tools?.current ?? DEFAULT_TOOL,
     attach(t) {
       tools = t;
+    },
+    detach(t) {
+      // 解除後に HUD のボタン経由で tools.set が動かないよう、つないだ本人だけが外せる
+      if (tools === t) tools = null;
     },
   };
 }
@@ -96,6 +102,11 @@ export function createToolControl(opts: ToolControlOptions): ToolControl {
     tools,
     showerInput,
     dispose() {
+      // 先に全入力元を解除する: Space やボタンを押したまま dispose しても、
+      // 固定シャワーが出たままにならないよう onChange(false) を流してから止める
+      showerInput.releaseAll();
+      // 接続口も外す: dispose 後に HUD のボタン経由で tools.set が動かないようにする
+      opts.bridge?.detach(tools);
       unbindKeys();
       showerInput.dispose();
       target.removeEventListener('blur', onBlur);
