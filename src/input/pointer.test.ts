@@ -632,8 +632,12 @@ describe('PointerInput 手持ちシャワーを止めたときの目印', () => 
     const [hit, spraying] = cb.onAim.mock.calls.at(-1)!;
     expect(spraying).toBe(false);
     expect(hit!.point.x).toBeCloseTo(worldX(70), 6);
-    expect((input as any).lastX).toBe(70);
-    expect((input as any).mouseAt).toEqual({ x: 70, y: ON });
+    // 離した位置がマウスの現在位置として残る: 持ち替え直後の目印も離した位置に出る
+    cb.onAim.mockClear();
+    tools.set('sponge');
+    tools.set('handShower');
+    const [again] = cb.onAim.mock.calls.at(-1)!;
+    expect(again!.point.x).toBeCloseTo(worldX(70), 6);
   });
 
   it('pointerup の位置で体の外を離すと、目印は null（最後の move の位置へは戻らない）', () => {

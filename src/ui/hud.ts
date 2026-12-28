@@ -146,7 +146,9 @@ export function createHud(
       // 理由の文の隠し方は visually-hidden に一本化する: 画面には出さず、
       // aria-describedby で参照されているときだけ読み上げの対象になる。
       // hidden 属性を併用しない（[hidden] は display:none !important になり、
-      // 参照されている間も読み上げから外れてしまうため。付け外しの追従も要らなくなる）
+      // 参照されている間も読み上げから外れてしまうため。付け外しの追従も要らなくなる）。
+      // 参照されていない間も文は visually-hidden として DOM に残るが、読み上げの
+      // 対象になるのは aria-describedby で参照されている間だけ、という整理にする
       if (shower.disabled) {
         shower.title = SHOWER_DISABLED_REASON;
         shower.setAttribute('aria-describedby', SHOWER_DISABLED_ID);
