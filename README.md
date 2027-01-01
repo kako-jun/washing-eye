@@ -1,5 +1,10 @@
 # Washing Eye
 
+<p>
+  <a href="https://nostalgic.llll-ll.com"><img src="https://api.nostalgic.llll-ll.com/visit?action=increment&id=github-842f1aec&format=image&theme=github" alt="Visitors" align="middle"></a>
+  <a href="https://nostalgic.llll-ll.com/yokoso"><img src="https://api.nostalgic.llll-ll.com/yokoso?action=get&id=github-842f1aec&format=image" alt="Welcome" align="middle"></a>
+</p>
+
 自分の体を洗う、一人称の癒しゲームの試作です。
 明るい浴室で視線を落とし、スポンジでこすって泡を立て、シャワーで流します（固定シャワーと手持ちシャワー）。
 正面の壁には湯気で曇った鏡があり、シャワーを当てると曇りがしばらく取れます。
